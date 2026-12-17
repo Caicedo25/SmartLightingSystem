@@ -407,6 +407,28 @@ void Simulator::setZoneManual(int zoneId, bool on)
     emit dataChanged();
 }
 
+void Simulator::setZoneBrightness(int zoneId, int brightness)
+{
+    brightness = qBound(0, brightness, 100);
+
+    QSqlQuery lamps(Database::instance().db());
+    lamps.prepare("SELECT id, dimmable FROM lamps WHERE zone_id=? AND online=1");
+    lamps.addBindValue(zoneId);
+    lamps.exec();
+
+    QSqlQuery update(Database::instance().db());
+    update.prepare("UPDATE lamps SET mode='manual', is_on=?, brightness=? WHERE id=?");
+    while (lamps.next()) {
+        const bool dimmable = lamps.value(1).toInt() == 1;
+        const int value = dimmable ? brightness : (brightness > 0 ? 100 : 0);
+        update.bindValue(0, value > 0 ? 1 : 0);
+        update.bindValue(1, value);
+        update.bindValue(2, lamps.value(0).toInt());
+        update.exec();
+    }
+    emit dataChanged();
+}
+
 void Simulator::setZoneAuto(int zoneId)
 {
     QSqlQuery q(Database::instance().db());

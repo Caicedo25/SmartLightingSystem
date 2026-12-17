@@ -192,10 +192,10 @@ void MainWindow::applyStyle()
                                border-bottom: 1px solid #e6ebf1; padding: 6px; font-weight: bold; }
         QTableWidget::item { padding: 4px; }
         QTableWidget::item:selected { background: #e6f7f2; color: #22313f; }
-        QComboBox, QLineEdit, QDoubleSpinBox, QSpinBox, QTimeEdit {
+        QComboBox, QLineEdit {
             background: white; border: 1px solid #dbe3ec; border-radius: 6px;
             padding: 5px 8px; min-height: 20px; }
-        QComboBox:focus, QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus {
+        QComboBox:focus, QLineEdit:focus {
             border-color: #2f9e8f; }
         QPushButton { border-radius: 6px; padding: 6px 14px; }
         QPushButton#primaryButton { background: #2f9e8f; color: white; border: none; font-weight: bold; }

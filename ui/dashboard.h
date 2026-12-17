@@ -27,6 +27,7 @@ private slots:
     void applyOn();
     void applyOff();
     void applyAuto();
+    void applyBrightness();
 
 private:
     int currentZoneId() const;

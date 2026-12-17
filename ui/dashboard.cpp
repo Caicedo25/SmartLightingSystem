@@ -120,7 +120,7 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
 
     m_brightness = new QSlider(Qt::Horizontal, panel);
     m_brightness->setRange(0, 100);
-    m_brightness->setEnabled(false);
+    m_brightness->setCursor(Qt::PointingHandCursor);
     panelLayout->addWidget(m_brightness);
 
     QGridLayout *buttons = new QGridLayout;
@@ -141,7 +141,7 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     panelLayout->addLayout(buttons);
 
     QLabel *tip = new QLabel(
-        QStringLiteral("提示：手动控制会把该区域灯具切换为手动模式，\n"
+        QStringLiteral("提示：拖动亮度滑块即可手动调光；开灯/关灯相当于 100%/0%，\n"
                        "点击“恢复自动”后由光感与人体感应策略接管。"), panel);
     tip->setStyleSheet("color: #9aa7b4; font-size: 9px; line-height: 16px;");
     tip->setWordWrap(true);
@@ -184,6 +184,7 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     connect(m_brightness, &QSlider::valueChanged, this, [this](int value) {
         m_brightnessValue->setText(QStringLiteral("%1%").arg(value));
     });
+    connect(m_brightness, &QSlider::sliderReleased, this, &DashboardPage::applyBrightness);
 
     reloadZoneCombo();
     refresh();
@@ -349,5 +350,17 @@ void DashboardPage::applyAuto()
     m_sim->setZoneAuto(zoneId);
     Database::writeLog(m_user, QStringLiteral("控制策略"),
                        QStringLiteral("区域恢复自动：%1").arg(m_zoneCombo->currentText()));
+    refresh();
+}
+
+void DashboardPage::applyBrightness()
+{
+    const int zoneId = currentZoneId();
+    if (zoneId <= 0) return;
+    const int value = m_brightness->value();
+    m_sim->setZoneBrightness(zoneId, value);
+    Database::writeLog(m_user, QStringLiteral("手动控制"),
+                       QStringLiteral("调整区域 %1 亮度为 %2%")
+                           .arg(m_zoneCombo->currentText()).arg(value));
     refresh();
 }

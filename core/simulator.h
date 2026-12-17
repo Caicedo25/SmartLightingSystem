@@ -33,6 +33,7 @@ public:
     // 手动控制（写入 database，mode 置为 manual）
     void setLampManual(int lampId, bool on, int brightness);
     void setZoneManual(int zoneId, bool on);
+    void setZoneBrightness(int zoneId, int brightness);
     void setZoneAuto(int zoneId);
     void setLampAuto(int lampId);
     void simulateFault(int lampId);
