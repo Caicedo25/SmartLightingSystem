@@ -17,6 +17,7 @@ Database &Database::instance()
     return db;
 }
 
+// 密码加固定盐后做 SHA-256，不存明文
 QString Database::hashPassword(const QString &plain)
 {
     return QString::fromLatin1(
@@ -49,6 +50,7 @@ bool Database::open(const QString &filePath)
     return true;
 }
 
+// 建 7 张表：users / zones / lamps / policies / energy_daily / alarms / logs
 void Database::createSchema()
 {
     QSqlQuery q(m_db);
@@ -118,6 +120,7 @@ void Database::createSchema()
            "created_at TEXT NOT NULL)");
 }
 
+// 仅当 users 表为空时灌入演示数据，避免覆盖用户改动
 void Database::seedIfEmpty()
 {
     QSqlQuery check(m_db);
@@ -126,6 +129,7 @@ void Database::seedIfEmpty()
         return;
     }
 
+    // 事务：初始化要么全部成功，要么全部回滚
     m_db.transaction();
 
     QSqlQuery u(m_db);

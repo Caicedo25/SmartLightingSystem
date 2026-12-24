@@ -5,6 +5,7 @@
 #include <QPainterPath>
 #include <QtMath>
 
+// 将最大值向上凑为 1/2/5 x 10^n，使 Y 轴刻度整齐
 static double niceMaximum(double value)
 {
     if (value <= 0.0) {

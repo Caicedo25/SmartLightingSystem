@@ -53,6 +53,7 @@ private:
     };
 
     void loadTodayEnergy();
+    void syncZones();
     void updateEnvironment();
     void applyControl();
     void accumulateEnergy(double seconds);

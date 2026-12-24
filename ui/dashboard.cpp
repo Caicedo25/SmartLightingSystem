@@ -184,15 +184,16 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     connect(m_brightness, &QSlider::valueChanged, this, [this](int value) {
         m_brightnessValue->setText(QStringLiteral("%1%").arg(value));
     });
+    // 松手才下发调光，避免拖动过程中频繁写库
     connect(m_brightness, &QSlider::sliderReleased, this, &DashboardPage::applyBrightness);
 
-    reloadZoneCombo();
     refresh();
 }
 
 void DashboardPage::reloadZoneCombo()
 {
     const int keep = currentZoneId();
+    // 重建下拉项时屏蔽信号，防止递归触发 onZoneChanged
     m_zoneCombo->blockSignals(true);
     m_zoneCombo->clear();
     QSqlQuery q(Database::instance().db());
@@ -220,7 +221,15 @@ int DashboardPage::currentZoneId() const
 
 void DashboardPage::refresh()
 {
-    if (m_zoneCombo->count() == 0) {
+    // 设备管理里增删区域后，下拉框与平面图要跟着更新
+    QSqlQuery zoneIdQuery(Database::instance().db());
+    zoneIdQuery.exec("SELECT id FROM zones ORDER BY floor, id");
+    QVector<int> zoneIds;
+    while (zoneIdQuery.next()) {
+        zoneIds.append(zoneIdQuery.value(0).toInt());
+    }
+    if (zoneIds != m_zoneIds) {
+        m_zoneIds = zoneIds;
         reloadZoneCombo();
     }
 
@@ -323,6 +332,7 @@ void DashboardPage::onRoomClicked(int zoneId)
     }
 }
 
+// 手动控制：调引擎改库 -> 写日志 -> 立即刷新界面
 void DashboardPage::applyOn()
 {
     const int zoneId = currentZoneId();

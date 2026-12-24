@@ -45,6 +45,7 @@ private:
     QSpinBox *m_delay = nullptr;
     QCheckBox *m_enabled = nullptr;
     QLineEdit *m_description = nullptr;
+    // 0=新建策略，>0=编辑已有策略
     int m_editId = 0;
 };
 

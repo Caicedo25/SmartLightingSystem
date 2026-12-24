@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QScrollBar>
 #include <QSqlQuery>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -101,8 +102,12 @@ void EnergyPage::onRangeChanged()
     refresh();
 }
 
+// 今日取内存实时数据，历史查 energy_daily 表
 void EnergyPage::refresh()
 {
+    // 定时刷新时保留表格滚动位置
+    const int keepScroll = m_table->verticalScrollBar()->value();
+
     const int days = m_range->currentData().toInt();
     const QDate today = QDate::currentDate();
 
@@ -140,6 +145,7 @@ void EnergyPage::refresh()
         const QString day = dayQuery.value(0).toString();
         double e = dayQuery.value(1).toDouble();
         double b = dayQuery.value(2).toDouble();
+        // 今日一行改用 Simulator 实时值，与首页保持一致
         if (day == today.toString("yyyy-MM-dd")) {
             e = m_sim->todayEnergyKwh();
             b = m_sim->todayBaselineKwh();
@@ -166,4 +172,5 @@ void EnergyPage::refresh()
         QStringLiteral("%1%").arg(rangeBaseline > 0.0001
                                       ? qBound(0.0, (rangeBaseline - rangeEnergy) / rangeBaseline * 100.0, 100.0)
                                       : 0.0, 0, 'f', 1));
+    m_table->verticalScrollBar()->setValue(keepScroll);
 }

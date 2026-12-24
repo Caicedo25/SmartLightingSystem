@@ -1,6 +1,7 @@
 #ifndef DASHBOARD_H
 #define DASHBOARD_H
 
+#include <QVector>
 #include <QWidget>
 
 class Simulator;
@@ -35,6 +36,7 @@ private:
 
     Simulator *m_sim = nullptr;
     QString m_user;
+    QVector<int> m_zoneIds;   // 已加载的区域 id 集合，用于发现区域增删
 
     QLabel *m_onlineValue = nullptr;
     QLabel *m_onValue = nullptr;

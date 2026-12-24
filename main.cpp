@@ -8,6 +8,7 @@
 #include <QMessageBox>
 #include <QTimer>
 
+// 入口：打开 SQLite -> 登录 -> 主窗口 -> 事件循环
 int main(int argc, char *argv[])
 {
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
@@ -23,6 +24,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    // --capture：自动遍历各页面截图，供报告配图使用
     const QStringList args = app.arguments();
     if (args.contains("--capture")) {
         qputenv("SMARTLIGHT_DEMO", "1");
@@ -70,6 +72,7 @@ int main(int argc, char *argv[])
         return app.exec();
     }
 
+    // 登录成功后把用户名和角色交给主窗口
     LoginDialog login;
     if (login.exec() != QDialog::Accepted) {
         return 0;

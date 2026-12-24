@@ -136,6 +136,9 @@ PolicyPage::PolicyPage(QWidget *parent)
 
 void PolicyPage::loadZones()
 {
+    const int keep = m_zone->currentData().toInt();
+
+    m_zone->blockSignals(true);
     m_zone->clear();
     m_zone->addItem(QStringLiteral("全部区域"), 0);
     QSqlQuery q(Database::instance().db());
@@ -143,10 +146,20 @@ void PolicyPage::loadZones()
     while (q.next()) {
         m_zone->addItem(q.value(1).toString(), q.value(0).toInt());
     }
+    m_zone->blockSignals(false);
+
+    // 重建后尽量恢复原选择
+    const int index = m_zone->findData(keep);
+    if (index >= 0) {
+        m_zone->setCurrentIndex(index);
+    }
 }
 
 void PolicyPage::refresh()
 {
+    // 区域可能在设备管理里被增删或改名，每次刷新都按最新区域重建下拉框（保留原选择）
+    loadZones();
+
     QSqlQuery q(Database::instance().db());
     q.exec("SELECT p.id, p.name, p.type, p.zone_id, IFNULL(z.name,'全部区域'),"
            " p.threshold, p.start_time, p.end_time, p.brightness, p.delay_sec,"
@@ -192,6 +205,7 @@ void PolicyPage::onTypeChanged()
     setFormEnabled();
 }
 
+// 按策略类型只启用相关参数输入框
 void PolicyPage::setFormEnabled()
 {
     const QString type = m_type->currentData().toString();
@@ -254,6 +268,7 @@ void PolicyPage::newPolicy()
     m_name->setFocus();
 }
 
+// 由 m_editId 决定 INSERT 还是 UPDATE
 void PolicyPage::savePolicy()
 {
     const QString name = m_name->text().trimmed();

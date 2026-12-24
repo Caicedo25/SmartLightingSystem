@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSqlQuery>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -115,6 +116,12 @@ AlarmPage::AlarmPage(QWidget *parent)
 
 void AlarmPage::refresh()
 {
+    // 定时刷新时保留选中告警与滚动位置，否则「确认选中」会被刷掉
+    const int row0 = m_table->currentRow();
+    const int keepId = row0 >= 0
+                           ? m_table->item(row0, 0)->data(Qt::UserRole).toInt() : 0;
+    const int keepScroll = m_table->verticalScrollBar()->value();
+
     const int filter = m_filter->currentData().toInt();
     QString sql = "SELECT a.id, a.created_at, a.level, IFNULL(z.name,'系统'),"
                   " a.message, a.acknowledged FROM alarms a"
@@ -148,6 +155,18 @@ void AlarmPage::refresh()
         status->setForeground(QColor(acked ? "#8b98a5" : "#e76f51"));
         m_table->setItem(row, 4, status);
     }
+
+    if (keepId > 0) {
+        for (int row = 0; row < m_table->rowCount(); ++row) {
+            if (m_table->item(row, 0)->data(Qt::UserRole).toInt() == keepId) {
+                m_table->blockSignals(true);
+                m_table->selectRow(row);
+                m_table->blockSignals(false);
+                break;
+            }
+        }
+    }
+    m_table->verticalScrollBar()->setValue(keepScroll);
 }
 
 void AlarmPage::acknowledgeSelected()
@@ -215,8 +234,12 @@ LogPage::LogPage(QWidget *parent)
     refresh();
 }
 
+// 按关键词对三列模糊匹配，最多 500 条
 void LogPage::refresh()
 {
+    // 自动刷新时保持滚动位置，否则列表会每秒跳回顶部
+    const int keepScroll = m_table->verticalScrollBar()->value();
+
     QSqlQuery q(Database::instance().db());
     q.prepare("SELECT created_at, username, action, detail FROM logs"
               " WHERE username LIKE ? OR action LIKE ? OR detail LIKE ?"
@@ -236,6 +259,7 @@ void LogPage::refresh()
         m_table->setItem(row, 2, new QTableWidgetItem(q.value(2).toString()));
         m_table->setItem(row, 3, new QTableWidgetItem(q.value(3).toString()));
     }
+    m_table->verticalScrollBar()->setValue(keepScroll);
 }
 
 UserPage::UserPage(QWidget *parent)
@@ -282,6 +306,8 @@ UserPage::UserPage(QWidget *parent)
 
 void UserPage::refresh()
 {
+    const int keepId = selectedUserId();
+
     QSqlQuery q(Database::instance().db());
     q.exec("SELECT id, username, role, enabled, created_at FROM users ORDER BY id");
     m_table->setRowCount(0);
@@ -298,6 +324,18 @@ void UserPage::refresh()
         status->setForeground(QColor(enabled ? "#1f8a70" : "#e76f51"));
         m_table->setItem(row, 2, status);
         m_table->setItem(row, 3, new QTableWidgetItem(q.value(4).toString()));
+    }
+
+    // 刷新后保留原选中用户，方便连续操作
+    if (keepId > 0) {
+        for (int row = 0; row < m_table->rowCount(); ++row) {
+            if (m_table->item(row, 0)->data(Qt::UserRole).toInt() == keepId) {
+                m_table->blockSignals(true);
+                m_table->selectRow(row);
+                m_table->blockSignals(false);
+                break;
+            }
+        }
     }
 }
 
@@ -371,6 +409,7 @@ void UserPage::removeUser()
     info.exec();
     if (info.next()) {
         const QString name = info.value(0).toString();
+        // 保护内置 admin 与当前登录用户不被删除
         if (name == "admin" || name == m_currentUser) {
             QMessageBox::warning(this, QStringLiteral("提示"),
                                  QStringLiteral("不能删除管理员或当前登录用户"));
@@ -401,10 +440,14 @@ void UserPage::toggleEnabled()
     info.prepare("SELECT username FROM users WHERE id=?");
     info.addBindValue(id);
     info.exec();
-    if (info.next() && info.value(0).toString() == "admin") {
-        QMessageBox::warning(this, QStringLiteral("提示"),
-                             QStringLiteral("不能禁用管理员账号"));
-        return;
+    if (info.next()) {
+        const QString name = info.value(0).toString();
+        // admin 与当前登录用户不能被禁用，否则会把自己锁在系统外
+        if (name == "admin" || name == m_currentUser) {
+            QMessageBox::warning(this, QStringLiteral("提示"),
+                                 QStringLiteral("不能禁用管理员或当前登录用户"));
+            return;
+        }
     }
     QSqlQuery q(Database::instance().db());
     q.prepare("UPDATE users SET enabled=1-enabled WHERE id=?");

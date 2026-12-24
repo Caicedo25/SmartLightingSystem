@@ -28,10 +28,13 @@ void LightingMapWidget::setSelectedZone(int zoneId)
     update();
 }
 
+// 按索引计算房间矩形：默认 3 列，区域超过 9 个时自动扩成 4 列，
+// 否则新增的区域会被排到控件外面、点不到也看不见
 QRect LightingMapWidget::roomRect(int index) const
 {
-    const int cols = 3;
-    const int rows = 3;
+    const int count = qMax(1, m_rooms.size());
+    const int cols = (count <= 9) ? 3 : 4;
+    const int rows = (count + cols - 1) / cols;
     const int margin = 14;
     const int header = 30;
     const int cellW = (width() - margin * (cols + 1)) / cols;

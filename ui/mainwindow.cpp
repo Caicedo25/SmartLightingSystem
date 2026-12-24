@@ -40,13 +40,12 @@ MainWindow::MainWindow(const QString &userName, const QString &role, QWidget *pa
     connect(m_clockTimer, &QTimer::timeout, this, &MainWindow::updateClock);
     m_clockTimer->start();
 
-    connect(m_sim, &Simulator::tick, this, [this]() {
-        if (m_stack->currentIndex() == 0) {
-            m_dashboard->refresh();
-        }
-    });
+    connect(m_sim, &Simulator::tick, this, &MainWindow::onTick);
     connect(m_sim, &Simulator::alarmRaised, this, [this](const QString &message) {
         statusBar()->showMessage(QStringLiteral("新告警：%1").arg(message), 6000);
+        if (m_stack->currentIndex() == 4) {
+            m_alarms->refresh();
+        }
     });
 
     setPage(0);
@@ -138,6 +137,7 @@ void MainWindow::buildUi()
     mainLayout->addWidget(header);
 
     m_stack = new QStackedWidget(mainArea);
+    // 各页面共享同一个 Simulator，数据始终一致
     m_dashboard = new DashboardPage(m_sim, m_stack);
     m_devices = new DevicesPage(m_sim, m_stack);
     m_policies = new PolicyPage(m_stack);
@@ -214,6 +214,23 @@ void MainWindow::applyStyle()
     )");
 }
 
+// 心跳刷新：首页每秒更新；其余页面每 3 秒同步一次，
+// 避免每秒重建表格导致选中态丢失与画面闪烁
+void MainWindow::onTick()
+{
+    ++m_tickSeq;
+    const int index = m_stack->currentIndex();
+    if (index == 0) {
+        m_dashboard->refresh();
+        return;
+    }
+    if (index == 3 || index == 4 || index == 5) {
+        if (m_tickSeq % 3 == 0) {
+            refreshCurrentPage();
+        }
+    }
+}
+
 void MainWindow::updateClock()
 {
     m_clockLabel->setText(QDateTime::currentDateTime().toString(
@@ -225,6 +242,7 @@ void MainWindow::onNavClicked(int index)
     setPage(index);
 }
 
+// 切页并校验角色：非管理员禁止进入"用户管理"
 void MainWindow::setPage(int index)
 {
     if (index < 0 || index >= m_stack->count()) {
@@ -248,6 +266,7 @@ int MainWindow::pageCount() const
     return m_stack->count();
 }
 
+// 只刷新当前可见页面
 void MainWindow::refreshCurrentPage()
 {
     switch (m_stack->currentIndex()) {

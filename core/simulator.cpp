@@ -4,6 +4,7 @@
 
 #include <QDate>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QSqlQuery>
 #include <QTime>
 #include <QTimer>
@@ -11,6 +12,38 @@
 #include <QtMath>
 
 static const double PI = 3.14159265358979323846;
+
+namespace {
+
+// 一条策略的运行时快照
+struct PolicyRule {
+    int zoneId = 0;          // 0 表示全部区域
+    QString type;
+    double threshold = 0.0;
+    QTime start;
+    QTime end;
+    int brightness = 100;
+    int delaySec = 120;
+};
+
+// 某个区域最终生效的参数（全局策略打底，区域策略覆盖）
+struct ZoneRule {
+    double luxThreshold = 0.0;   // 0 表示该区域未启用光感调光
+    int luxCap = 100;
+    int delaySec = 120;
+    bool scheduleActive = false;
+    int scheduleBrightness = 0;
+};
+
+bool timeInRange(const QTime &now, const QTime &start, const QTime &end)
+{
+    if (start <= end) {
+        return now >= start && now < end;
+    }
+    return now >= start || now < end;   // 跨零点，如 22:00-06:00
+}
+
+} // namespace
 
 Simulator::Simulator(QObject *parent)
     : QObject(parent)
@@ -75,6 +108,49 @@ void Simulator::loadTodayEnergy()
     }
 }
 
+// 与 zones 表对齐：新增区域立刻纳入模拟，删除区域清理残留状态
+void Simulator::syncZones()
+{
+    QSqlQuery q(Database::instance().db());
+    q.exec("SELECT id FROM zones");
+
+    QSet<int> alive;
+    while (q.next()) {
+        const int zoneId = q.value(0).toInt();
+        alive.insert(zoneId);
+        if (!m_zones.contains(zoneId)) {
+            m_zones.insert(zoneId, ZoneState());
+        }
+    }
+
+    for (auto it = m_zones.begin(); it != m_zones.end();) {
+        if (alive.contains(it.key())) {
+            ++it;
+        } else {
+            it = m_zones.erase(it);
+        }
+    }
+    for (auto it = m_lastOccupied.begin(); it != m_lastOccupied.end();) {
+        if (alive.contains(it.key())) {
+            ++it;
+        } else {
+            it = m_lastOccupied.erase(it);
+        }
+    }
+    // 被删除区域的当日电量不再计入总量，否则节能率会失真
+    for (auto it = m_zoneEnergy.begin(); it != m_zoneEnergy.end();) {
+        if (alive.contains(it.key())) {
+            ++it;
+            continue;
+        }
+        m_todayEnergy -= it.value();
+        m_todayBaseline -= m_zoneBaseline.value(it.key(), 0.0);
+        m_zoneBaseline.remove(it.key());
+        it = m_zoneEnergy.erase(it);
+    }
+}
+
+// 每秒心跳：环境 -> 策略控灯 -> 累计电量 -> 随机故障 -> 通知界面
 void Simulator::onTick()
 {
     ++m_tickCount;
@@ -84,13 +160,8 @@ void Simulator::onTick()
         loadTodayEnergy();
     }
 
-    if (m_zones.isEmpty()) {
-        QSqlQuery q(Database::instance().db());
-        q.exec("SELECT id FROM zones");
-        while (q.next()) {
-            m_zones.insert(q.value(0).toInt(), ZoneState());
-        }
-    }
+    // 区域可能在“设备管理”里被增删，每帧与 zones 表对齐一次
+    syncZones();
 
     updateEnvironment();
     applyControl();
@@ -151,45 +222,62 @@ void Simulator::updateEnvironment()
     }
 }
 
+// 读启用的策略逐盏计算目标亮度；manual 模式的灯不受策略覆盖
 void Simulator::applyControl()
 {
     QSqlQuery pol(Database::instance().db());
-    pol.exec("SELECT type, threshold, start_time, end_time, brightness, delay_sec"
-             " FROM policies WHERE enabled=1");
-    double luxThreshold = 0.0;
-    double luxCap = 100.0;
-    int delaySec = 120;
-    bool scheduleActive = false;
-    int scheduleBrightness = 0;
+    // zone_id 一起取出来：策略需要按灯具所属区域匹配
+    pol.exec("SELECT zone_id, type, threshold, start_time, end_time, brightness, delay_sec"
+             " FROM policies WHERE enabled=1 ORDER BY id");
+
+    QVector<PolicyRule> rules;
+    while (pol.next()) {
+        PolicyRule p;
+        p.zoneId = pol.value(0).toInt();
+        p.type = pol.value(1).toString();
+        p.threshold = pol.value(2).toDouble();
+        p.start = QTime::fromString(pol.value(3).toString(), "HH:mm");
+        p.end = QTime::fromString(pol.value(4).toString(), "HH:mm");
+        p.brightness = pol.value(5).toInt();
+        p.delaySec = pol.value(6).toInt();
+        rules.append(p);
+    }
 
     const QTime now = QTime::currentTime();
-    while (pol.next()) {
-        const QString type = pol.value(0).toString();
-        if (type == "lux") {
-            luxThreshold = pol.value(1).toDouble();
-            luxCap = pol.value(4).toInt();
-        } else if (type == "delay") {
-            delaySec = pol.value(5).toInt();
-        } else if (type == "schedule") {
-            const QTime start = QTime::fromString(pol.value(2).toString(), "HH:mm");
-            const QTime end = QTime::fromString(pol.value(3).toString(), "HH:mm");
-            bool active = false;
-            if (start <= end) {
-                active = (now >= start && now < end);
-            } else {
-                active = (now >= start || now < end); // 跨零点
+
+    // 先加载“全部区域”策略打底，再用该区域自己的策略覆盖，实现全局 + 区域两级生效
+    auto buildRule = [&rules, &now](int zoneId) {
+        ZoneRule rule;
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1 && zoneId == 0) {
+                break;  // 全局策略没有第二级
             }
-            if (active) {
-                scheduleActive = true;
-                scheduleBrightness = qMax(scheduleBrightness, pol.value(4).toInt());
+            const int scope = (pass == 0) ? 0 : zoneId;
+            for (const PolicyRule &p : rules) {
+                if (p.zoneId != scope) {
+                    continue;
+                }
+                if (p.type == QStringLiteral("lux")) {
+                    rule.luxThreshold = p.threshold;
+                    rule.luxCap = p.brightness;
+                } else if (p.type == QStringLiteral("delay")) {
+                    rule.delaySec = p.delaySec;
+                } else if (p.type == QStringLiteral("schedule")
+                           && timeInRange(now, p.start, p.end)) {
+                    rule.scheduleActive = true;
+                    rule.scheduleBrightness = qMax(rule.scheduleBrightness, p.brightness);
+                }
             }
         }
-    }
+        return rule;
+    };
+    QHash<int, ZoneRule> zoneRules;
 
     QSqlQuery lamps(Database::instance().db());
     lamps.exec("SELECT id, zone_id, rated_power, dimmable, online, is_on,"
                " brightness, mode FROM lamps");
 
+    // 先把灯具读进内存再统一更新，避免边查 lamps 边 UPDATE 同一张表
     struct LampRow {
         int id; int zoneId; double power; bool dimmable; bool online;
         int isOn; int brightness; QString mode;
@@ -230,23 +318,28 @@ void Simulator::applyControl()
 
         int brightness = r.brightness;
         if (r.mode == "auto") {
+            // 每个区域只计算一次最终生效的策略参数
+            if (!zoneRules.contains(r.zoneId)) {
+                zoneRules.insert(r.zoneId, buildRule(r.zoneId));
+            }
+            const ZoneRule rule = zoneRules.value(r.zoneId);
             const ZoneState zs = m_zones.value(r.zoneId);
             int target = 0;
 
-            if (scheduleActive) {
-                target = scheduleBrightness;
+            if (rule.scheduleActive) {
+                target = rule.scheduleBrightness;
             }
-            if (zs.occupied && luxThreshold > 0.0 && zs.lux < luxThreshold) {
-                const double deficit = (luxThreshold - zs.lux) / luxThreshold;
+            if (zs.occupied && rule.luxThreshold > 0.0 && zs.lux < rule.luxThreshold) {
+                const double deficit = (rule.luxThreshold - zs.lux) / rule.luxThreshold;
                 target = qMax(target, int(35.0 + deficit * 65.0));
-                target = qMin(target, int(luxCap));
+                target = qMin(target, rule.luxCap);
             }
             if (zs.occupied) {
                 m_lastOccupied[r.zoneId] = QDateTime::currentDateTime();
-            } else if (!scheduleActive) {
+            } else if (!rule.scheduleActive) {
                 const QDateTime last = m_lastOccupied.value(r.zoneId);
                 if (!last.isValid()
-                    || last.secsTo(QDateTime::currentDateTime()) >= delaySec) {
+                    || last.secsTo(QDateTime::currentDateTime()) >= rule.delaySec) {
                     target = 0;
                 } else {
                     target = m_lastBrightness.value(r.id, target);
@@ -274,6 +367,7 @@ void Simulator::applyControl()
     }
 }
 
+// 实际能耗按亮度比例累积，基准能耗按有人全开/无人 25% 估算，差值即节能量
 void Simulator::accumulateEnergy(double seconds)
 {
     const double hours = seconds / 3600.0;
@@ -299,6 +393,7 @@ void Simulator::accumulateEnergy(double seconds)
     }
 }
 
+// 每 5 秒落盘一次，减少 SQLite 写入频率
 void Simulator::flushEnergy()
 {
     const QString day = m_energyDay.toString("yyyy-MM-dd");
@@ -323,12 +418,13 @@ void Simulator::flushEnergy()
     }
 }
 
+// 低概率触发灯具故障（约 1/2000 每秒，平均半小时左右一次）；演示截图模式下关闭
 void Simulator::triggerRandomFault()
 {
     if (m_demoMode) {
         return; // 演示模式不随机制造故障，避免截图时状态跳变
     }
-    if (QRandomGenerator::global()->bounded(100000) >= 3) {
+    if (QRandomGenerator::global()->bounded(2000) >= 1) {
         return;
     }
     QSqlQuery q(Database::instance().db());

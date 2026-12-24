@@ -15,6 +15,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSqlQuery>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -251,6 +252,8 @@ DevicesPage::DevicesPage(Simulator *simulator, QWidget *parent)
 
 void DevicesPage::refresh()
 {
+    const int keepZone = m_filterZone;
+
     QSqlQuery zones(Database::instance().db());
     zones.exec("SELECT id, name, floor, area, description FROM zones ORDER BY floor, id");
     m_zoneTable->setRowCount(0);
@@ -258,6 +261,7 @@ void DevicesPage::refresh()
         const int row = m_zoneTable->rowCount();
         m_zoneTable->insertRow(row);
         QTableWidgetItem *name = new QTableWidgetItem(zones.value(1).toString());
+        // 单元格隐藏保存数据库主键，显示文本仍为区域名
         name->setData(Qt::UserRole, zones.value(0).toInt());
         m_zoneTable->setItem(row, 0, name);
         m_zoneTable->setItem(row, 1, new QTableWidgetItem(
@@ -266,14 +270,33 @@ void DevicesPage::refresh()
                                  QStringLiteral("%1 m²").arg(zones.value(3).toDouble(), 0, 'f', 0)));
         m_zoneTable->setItem(row, 3, new QTableWidgetItem(zones.value(4).toString()));
     }
+
+    // 重建后恢复区域选中，区域已被删除则回到“全部灯具”
+    m_filterZone = 0;
+    if (keepZone > 0) {
+        for (int row = 0; row < m_zoneTable->rowCount(); ++row) {
+            if (m_zoneTable->item(row, 0)->data(Qt::UserRole).toInt() == keepZone) {
+                m_zoneTable->blockSignals(true);
+                m_zoneTable->selectRow(row);
+                m_zoneTable->blockSignals(false);
+                m_filterZone = keepZone;
+                break;
+            }
+        }
+    }
     refreshLamps();
 }
 
 void DevicesPage::refreshLamps()
 {
+    // 记住选中灯具与滚动位置，重建后还原，避免每秒刷新把用户的选择冲掉
+    const int keepLamp = selectedLampId();
+    const int keepScroll = m_lampTable->verticalScrollBar()->value();
+
     QString sql = "SELECT l.id, l.name, z.name, l.rated_power, l.dimmable,"
                   " l.online, l.is_on, l.brightness, l.mode FROM lamps l"
                   " JOIN zones z ON z.id=l.zone_id";
+    // 0 表示全部区域，否则只查选中区域的灯具
     if (m_filterZone > 0) {
         sql += QStringLiteral(" WHERE l.zone_id=%1").arg(m_filterZone);
     }
@@ -313,6 +336,18 @@ void DevicesPage::refreshLamps()
                                  lamps.value(8).toString() == "manual"
                                      ? QStringLiteral("手动") : QStringLiteral("自动")));
     }
+
+    if (keepLamp > 0) {
+        for (int row = 0; row < m_lampTable->rowCount(); ++row) {
+            if (m_lampTable->item(row, 0)->data(Qt::UserRole).toInt() == keepLamp) {
+                m_lampTable->blockSignals(true);
+                m_lampTable->selectRow(row);
+                m_lampTable->blockSignals(false);
+                break;
+            }
+        }
+    }
+    m_lampTable->verticalScrollBar()->setValue(keepScroll);
 }
 
 int DevicesPage::selectedZoneId() const
@@ -380,6 +415,12 @@ void DevicesPage::removeZone()
         != QMessageBox::Yes) {
         return;
     }
+    // 区域专属策略随区域一起删除，避免留下指向已删区域的“孤儿策略”
+    QSqlQuery policyClean(Database::instance().db());
+    policyClean.prepare("DELETE FROM policies WHERE zone_id=?");
+    policyClean.addBindValue(zoneId);
+    policyClean.exec();
+
     QSqlQuery q(Database::instance().db());
     q.prepare("DELETE FROM zones WHERE id=?");
     q.addBindValue(zoneId);
@@ -398,6 +439,11 @@ void DevicesPage::addLamp()
     }
     if (dialog.name().isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("提示"), QStringLiteral("灯具名称不能为空"));
+        return;
+    }
+    if (dialog.zoneId() <= 0) {
+        QMessageBox::warning(this, QStringLiteral("提示"),
+                             QStringLiteral("请先在左侧新增区域，再添加灯具"));
         return;
     }
     QSqlQuery q(Database::instance().db());

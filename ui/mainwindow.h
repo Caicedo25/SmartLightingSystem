@@ -29,6 +29,7 @@ public:
 
 private slots:
     void updateClock();
+    void onTick();
     void onNavClicked(int index);
     void refreshCurrentPage();
 
@@ -39,6 +40,7 @@ private:
     QString m_userName;
     QString m_role;
     Simulator *m_sim = nullptr;
+    int m_tickSeq = 0;
     QStackedWidget *m_stack = nullptr;
     QLabel *m_clockLabel = nullptr;
     QLabel *m_userLabel = nullptr;
