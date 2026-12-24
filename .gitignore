@@ -1,4 +1,7 @@
 build/
+# 源码目录内构建（in-source）产生的中间文件
+release/
+debug/
 *.o
 *.obj
 Makefile
