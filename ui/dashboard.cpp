@@ -168,6 +168,7 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     m_alarmTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_alarmTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_alarmTable->horizontalHeader()->setStretchLastSection(true);
+    m_alarmTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_alarmTable->setColumnWidth(0, 130);
     m_alarmTable->setColumnWidth(1, 60);
     m_alarmTable->setColumnWidth(2, 110);

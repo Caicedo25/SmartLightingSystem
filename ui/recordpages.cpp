@@ -30,6 +30,8 @@ void setupTable(QTableWidget *table, const QStringList &headers)
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setAlternatingRowColors(true);
     table->horizontalHeader()->setStretchLastSection(true);
+    // 表头与单元格统一左对齐，避免列头居中、内容左对齐的错位感
+    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 }
 
 class UserDialog : public QDialog

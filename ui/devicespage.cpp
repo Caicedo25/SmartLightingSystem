@@ -137,6 +137,8 @@ QTableWidget *createTable(const QStringList &headers)
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setAlternatingRowColors(true);
     table->horizontalHeader()->setStretchLastSection(true);
+    // 表头与单元格统一左对齐；默认表头居中，会和左对齐的内容错开一截
+    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     return table;
 }
 
@@ -173,8 +175,8 @@ DevicesPage::DevicesPage(Simulator *simulator, QWidget *parent)
     m_zoneTable = createTable({QStringLiteral("区域"), QStringLiteral("楼层"),
                                QStringLiteral("面积"), QStringLiteral("备注")});
     m_zoneTable->setColumnWidth(0, 120);
-    m_zoneTable->setColumnWidth(1, 50);
-    m_zoneTable->setColumnWidth(2, 65);
+    m_zoneTable->setColumnWidth(1, 58);
+    m_zoneTable->setColumnWidth(2, 80);
     zoneLayout->addWidget(m_zoneTable, 1);
 
     QHBoxLayout *zoneButtons = new QHBoxLayout;
@@ -203,11 +205,11 @@ DevicesPage::DevicesPage(Simulator *simulator, QWidget *parent)
                                QStringLiteral("亮度"), QStringLiteral("模式")});
     m_lampTable->setColumnWidth(0, 110);
     m_lampTable->setColumnWidth(1, 100);
-    m_lampTable->setColumnWidth(2, 60);
-    m_lampTable->setColumnWidth(3, 50);
-    m_lampTable->setColumnWidth(4, 50);
-    m_lampTable->setColumnWidth(5, 55);
-    m_lampTable->setColumnWidth(6, 55);
+    m_lampTable->setColumnWidth(2, 66);
+    m_lampTable->setColumnWidth(3, 58);
+    m_lampTable->setColumnWidth(4, 58);
+    m_lampTable->setColumnWidth(5, 60);
+    m_lampTable->setColumnWidth(6, 62);
     lampLayout->addWidget(m_lampTable, 1);
 
     QHBoxLayout *lampButtons = new QHBoxLayout;

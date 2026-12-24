@@ -50,6 +50,7 @@ PolicyPage::PolicyPage(QWidget *parent)
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setAlternatingRowColors(true);
     m_table->horizontalHeader()->setStretchLastSection(true);
+    m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_table->setColumnWidth(0, 150);
     m_table->setColumnWidth(1, 90);
     m_table->setColumnWidth(2, 100);
