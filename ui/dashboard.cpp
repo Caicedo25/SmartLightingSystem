@@ -15,6 +15,7 @@
 #include <QSlider>
 #include <QSqlQuery>
 #include <QTableWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QVariant>
 
@@ -141,7 +142,8 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     panelLayout->addLayout(buttons);
 
     QLabel *tip = new QLabel(
-        QStringLiteral("提示：拖动亮度滑块即可手动调光；开灯/关灯相当于 100%/0%，\n"
+        QStringLiteral("提示：拖动或点击滑块即可手动调光；开灯/关灯相当于 100%/0%。\n"
+                       "走廊等开关型灯具不支持调光，滑块会自动置灰。\n"
                        "点击“恢复自动”后由光感与人体感应策略接管。"), panel);
     tip->setStyleSheet("color: #9aa7b4; font-size: 9px; line-height: 16px;");
     tip->setWordWrap(true);
@@ -187,6 +189,13 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     });
     // 松手才下发调光，避免拖动过程中频繁写库
     connect(m_brightness, &QSlider::sliderReleased, this, &DashboardPage::applyBrightness);
+    // 点击滑槽/按方向键不会触发 sliderReleased，这里补一条下发通道
+    connect(m_brightness, &QAbstractSlider::actionTriggered, this, [this](int) {
+        if (m_brightness->isSliderDown()) {
+            return;   // 拖动过程中的中间动作由 sliderReleased 统一处理
+        }
+        QTimer::singleShot(0, this, &DashboardPage::applyBrightness);
+    });
 
     refresh();
 }
@@ -289,9 +298,27 @@ void DashboardPage::refresh()
             brightness = qRound(modeQuery.value(1).toDouble());
         }
         m_modeLabel->setText(modeText);
+
+        // 走廊等开关型灯具只能全开/全关，滑块置灰并说明原因，避免"拖了又跳回去"的错觉
+        QSqlQuery dimQuery(Database::instance().db());
+        dimQuery.prepare("SELECT COUNT(*) FROM lamps"
+                         " WHERE zone_id=? AND dimmable=1 AND online=1");
+        dimQuery.addBindValue(zoneId);
+        dimQuery.exec();
+        const bool canDim = dimQuery.next() && dimQuery.value(0).toInt() > 0;
+
+        m_brightness->setEnabled(canDim);
+        m_brightness->setToolTip(canDim
+                                     ? QStringLiteral("拖动或点击滑块调整该区域亮度")
+                                     : QStringLiteral("该区域为开关型灯具，只能全开或全关"));
         if (!m_brightness->isSliderDown()) {
             m_brightness->setValue(brightness);
-            m_brightnessValue->setText(QStringLiteral("%1%").arg(brightness));
+            if (canDim) {
+                m_brightnessValue->setText(QStringLiteral("%1%").arg(brightness));
+            } else {
+                m_brightnessValue->setText(brightness > 0 ? QStringLiteral("全亮（不可调光）")
+                                                          : QStringLiteral("关闭（不可调光）"));
+            }
         }
     }
 

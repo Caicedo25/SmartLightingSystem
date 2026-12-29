@@ -636,10 +636,13 @@ void Simulator::applyZoneCommand(int zoneId, bool on, int brightness)
         targets.append(qMakePair(lamps.value(0).toInt(), value));
     }
 
+    // 目标值先乐观写库，界面立即响应；节点上报的状态帧随后会覆盖为真实值
     QSqlQuery update(Database::instance().db());
-    update.prepare("UPDATE lamps SET mode='manual' WHERE id=?");
+    update.prepare("UPDATE lamps SET mode='manual', is_on=?, brightness=? WHERE id=?");
     for (int i = 0; i < targets.size(); ++i) {
-        update.bindValue(0, targets[i].first);
+        update.bindValue(0, targets[i].second > 0 ? 1 : 0);
+        update.bindValue(1, targets[i].second);
+        update.bindValue(2, targets[i].first);
         update.exec();
         m_lastCommand[targets[i].first] = targets[i].second;
         if (m_client->sendCommand(targets[i].first, QStringLiteral("set"),
