@@ -9,3 +9,6 @@ Makefile.*
 *.user
 *.exe
 data/
+# qmake 生成的构建残留
+.qmake.stash
+object_script.*
