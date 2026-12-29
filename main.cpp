@@ -16,6 +16,7 @@ int main(int argc, char *argv[])
     app.setStyle("Fusion");
     app.setApplicationName(QStringLiteral("SmartLighting"));
 
+    // 数据库固定在 exe 同级 data/ 下，打包后随程序一起携带
     const QString dbPath = QDir(QCoreApplication::applicationDirPath())
                                .filePath(QStringLiteral("data/lighting.db"));
     if (!Database::instance().open(dbPath)) {
@@ -52,7 +53,7 @@ int main(int argc, char *argv[])
             static int page = 0;
             const QStringList names = {
                 "02-dashboard", "03-devices", "04-policies", "05-energy",
-                "06-alarms", "07-logs", "08-users"
+                "06-alarms", "07-comm", "08-logs", "09-users"
             };
             QObject::connect(shot, &QTimer::timeout, window, [window, shot, outDir, names]() {
                 if (page >= window->pageCount()) {

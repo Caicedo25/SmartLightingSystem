@@ -2,7 +2,9 @@
 
 #include "../core/database.h"
 #include "../core/simulator.h"
+#include "../net/lampclient.h"
 #include "alarmpage.h"
+#include "commpage.h"
 #include "dashboard.h"
 #include "devicespage.h"
 #include "energypage.h"
@@ -29,6 +31,7 @@ MainWindow::MainWindow(const QString &userName, const QString &role, QWidget *pa
     resize(1280, 800);
     setMinimumSize(1160, 720);
 
+    // 引擎以主窗口为父对象，随主窗口一起销毁
     m_sim = new Simulator(this);
     buildUi();
     applyStyle();
@@ -40,6 +43,7 @@ MainWindow::MainWindow(const QString &userName, const QString &role, QWidget *pa
     connect(m_clockTimer, &QTimer::timeout, this, &MainWindow::updateClock);
     m_clockTimer->start();
 
+    // 每秒心跳统一调度刷新：首页每秒，能耗/告警/通信/日志每 3 秒
     connect(m_sim, &Simulator::tick, this, &MainWindow::onTick);
     connect(m_sim, &Simulator::alarmRaised, this, [this](const QString &message) {
         statusBar()->showMessage(QStringLiteral("新告警：%1").arg(message), 6000);
@@ -47,7 +51,24 @@ MainWindow::MainWindow(const QString &userName, const QString &role, QWidget *pa
             m_alarms->refresh();
         }
     });
+    // 链路状态与命令被拒都直接反馈到状态栏，异常不静默
+    connect(m_sim, &Simulator::linkStateChanged, this,
+            [this](bool connected, const QString &detail) {
+                updateLinkLabel(connected, detail);
+                statusBar()->showMessage(detail, 6000);
+            });
+    connect(m_sim, &Simulator::commandRejected, this,
+            [this](int lampId, const QString &code) {
+                statusBar()->showMessage(
+                    QStringLiteral("灯具 #%1 命令未执行：%2").arg(lampId).arg(code), 6000);
+            });
+    // 收到设备注册报文后补上节点标识，状态栏由"握手完成"变为具体节点编号
+    connect(m_sim->client(), &LampClient::nodeIdentified, this,
+            [this](const QString &nodeId, const QString &firmware) {
+                updateLinkLabel(true, QStringLiteral("%1 / %2").arg(nodeId, firmware));
+            });
 
+    updateLinkLabel(m_sim->linkOnline(), QStringLiteral("等待节点连接"));
     setPage(0);
 }
 
@@ -76,8 +97,8 @@ void MainWindow::buildUi()
 
     const QStringList names = {
         QStringLiteral("实时监控"), QStringLiteral("设备管理"), QStringLiteral("控制策略"),
-        QStringLiteral("能耗分析"), QStringLiteral("告警中心"), QStringLiteral("操作日志"),
-        QStringLiteral("用户管理")
+        QStringLiteral("能耗分析"), QStringLiteral("告警中心"), QStringLiteral("通信链路"),
+        QStringLiteral("操作日志"), QStringLiteral("用户管理")
     };
     for (int i = 0; i < names.size(); ++i) {
         QPushButton *button = new QPushButton(names[i], sidebar);
@@ -143,6 +164,7 @@ void MainWindow::buildUi()
     m_policies = new PolicyPage(m_stack);
     m_energy = new EnergyPage(m_sim, m_stack);
     m_alarms = new AlarmPage(m_stack);
+    m_comm = new CommPage(m_sim, m_stack);
     m_logs = new LogPage(m_stack);
     m_users = new UserPage(m_stack);
 
@@ -157,6 +179,7 @@ void MainWindow::buildUi()
     m_stack->addWidget(m_policies);
     m_stack->addWidget(m_energy);
     m_stack->addWidget(m_alarms);
+    m_stack->addWidget(m_comm);
     m_stack->addWidget(m_logs);
     m_stack->addWidget(m_users);
     mainLayout->addWidget(m_stack, 1);
@@ -165,7 +188,11 @@ void MainWindow::buildUi()
     setCentralWidget(central);
 
     statusBar()->setSizeGripEnabled(false);
-    statusBar()->showMessage(QStringLiteral("系统运行中：传感器模拟与策略引擎每秒刷新"));
+    // 状态栏常驻链路指示，任何页面都能看到节点连接与心跳状态
+    m_linkLabel = new QLabel(QStringLiteral("节点链路：等待连接"), this);
+    m_linkLabel->setStyleSheet("color: #8b98a5; font-size: 10px; padding-right: 8px;");
+    statusBar()->addPermanentWidget(m_linkLabel);
+    statusBar()->showMessage(QStringLiteral("系统运行中：灯具节点每秒上报状态，策略经命令下发"));
 }
 
 void MainWindow::applyStyle()
@@ -186,12 +213,14 @@ void MainWindow::applyStyle()
         QFrame#statCard { background: white; border: 1px solid #e6ebf1; border-radius: 10px; }
         QFrame#controlPanel { background: white; border: 1px solid #e6ebf1; border-radius: 10px; }
         QFrame#infoBox { background: #f7fafc; border-radius: 8px; }
-        QTableWidget { background: white; border: 1px solid #e6ebf1; border-radius: 8px;
+        QTableWidget, QTableView { background: white; border: 1px solid #e6ebf1; border-radius: 8px;
                        gridline-color: #eef2f6; alternate-background-color: #fafcfd; }
         QHeaderView::section { background: #f3f6f9; color: #5b6b7b; border: none;
                                border-bottom: 1px solid #e6ebf1; padding: 6px; font-weight: bold; }
         QTableWidget::item { padding: 4px; }
         QTableWidget::item:selected { background: #e6f7f2; color: #22313f; }
+        QTableView::item { padding: 4px; }
+        QTableView::item:selected { background: #e6f7f2; color: #22313f; }
         QComboBox, QLineEdit {
             background: white; border: 1px solid #dbe3ec; border-radius: 6px;
             padding: 5px 8px; min-height: 20px; }
@@ -224,11 +253,30 @@ void MainWindow::onTick()
         m_dashboard->refresh();
         return;
     }
-    if (index == 3 || index == 4 || index == 5) {
+    if (index == 3 || index == 4 || index == 5 || index == 6) {
         if (m_tickSeq % 3 == 0) {
             refreshCurrentPage();
         }
     }
+}
+
+// 状态栏链路指示：绿色表示节点在线，红色表示断链并由客户端自动重连
+void MainWindow::updateLinkLabel(bool connected, const QString &detail)
+{
+    if (!m_linkLabel) {
+        return;
+    }
+    m_linkLabel->setText(connected
+                             ? QStringLiteral("节点链路：已连接 · %1")
+                                   .arg(m_sim->client()->nodeId().isEmpty()
+                                            ? QStringLiteral("握手完成")
+                                            : m_sim->client()->nodeId())
+                             : QStringLiteral("节点链路：断开 · %1").arg(detail));
+    m_linkLabel->setStyleSheet(connected
+                                   ? QStringLiteral("color: #1f8a70; font-size: 10px;"
+                                                    "padding-right: 8px;")
+                                   : QStringLiteral("color: #c0392b; font-size: 10px;"
+                                                    "padding-right: 8px;"));
 }
 
 void MainWindow::updateClock()
@@ -248,13 +296,13 @@ void MainWindow::setPage(int index)
     if (index < 0 || index >= m_stack->count()) {
         return;
     }
-    if (m_role != QStringLiteral("管理员") && index == 6) {
+    if (m_role != QStringLiteral("管理员") && index == 7) {
         return;
     }
     m_stack->setCurrentIndex(index);
     for (int i = 0; i < m_navButtons.size(); ++i) {
         m_navButtons[i]->setChecked(i == index);
-        if (i == 6) {
+        if (i == 7) {
             m_navButtons[i]->setVisible(m_role == QStringLiteral("管理员"));
         }
     }
@@ -275,8 +323,9 @@ void MainWindow::refreshCurrentPage()
     case 2: m_policies->refresh(); break;
     case 3: m_energy->refresh(); break;
     case 4: m_alarms->refresh(); break;
-    case 5: m_logs->refresh(); break;
-    case 6: m_users->refresh(); break;
+    case 5: m_comm->refresh(); break;
+    case 6: m_logs->refresh(); break;
+    case 7: m_users->refresh(); break;
     default: break;
     }
 }

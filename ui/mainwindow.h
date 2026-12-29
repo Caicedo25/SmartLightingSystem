@@ -13,6 +13,7 @@ class DevicesPage;
 class PolicyPage;
 class EnergyPage;
 class AlarmPage;
+class CommPage;
 class LogPage;
 class UserPage;
 
@@ -36,6 +37,7 @@ private slots:
 private:
     void buildUi();
     void applyStyle();
+    void updateLinkLabel(bool connected, const QString &detail);
 
     QString m_userName;
     QString m_role;
@@ -44,6 +46,7 @@ private:
     QStackedWidget *m_stack = nullptr;
     QLabel *m_clockLabel = nullptr;
     QLabel *m_userLabel = nullptr;
+    QLabel *m_linkLabel = nullptr;
     QTimer *m_clockTimer = nullptr;
     QList<QPushButton *> m_navButtons;
 
@@ -52,6 +55,7 @@ private:
     PolicyPage *m_policies = nullptr;
     EnergyPage *m_energy = nullptr;
     AlarmPage *m_alarms = nullptr;
+    CommPage *m_comm = nullptr;
     LogPage *m_logs = nullptr;
     UserPage *m_users = nullptr;
 };
