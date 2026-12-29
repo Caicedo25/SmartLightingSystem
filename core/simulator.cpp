@@ -1,17 +1,15 @@
 #include "simulator.h"
 
 #include "database.h"
+#include "../net/lampclient.h"
+#include "../net/lampnodeserver.h"
 
 #include <QDate>
-#include <QRandomGenerator>
 #include <QSet>
 #include <QSqlQuery>
 #include <QTime>
 #include <QTimer>
 #include <QVariant>
-#include <QtMath>
-
-static const double PI = 3.14159265358979323846;
 
 namespace {
 
@@ -50,6 +48,23 @@ Simulator::Simulator(QObject *parent)
 {
     m_demoMode = qEnvironmentVariableIsSet("SMARTLIGHT_DEMO");
     m_energyDay = QDate::currentDate();
+
+    // 节点服务端与客户端都跑在本进程内，但走真实的本地回环 TCP 链路，
+    // 界面拿到的每个数值都来自节点上报的报文，而不是界面自己生成
+    m_node = new LampNodeServer(this);
+    m_client = new LampClient(this);
+
+    connect(m_client, &LampClient::telemetryReceived, this, &Simulator::onTelemetry);
+    connect(m_client, &LampClient::stateReceived, this, &Simulator::onStates);
+    connect(m_client, &LampClient::linkStateChanged, this, &Simulator::onLinkChanged);
+    connect(m_client, &LampClient::eventReceived, this, &Simulator::onEvent);
+    connect(m_client, &LampClient::commandAcked, this, &Simulator::onCommandAcked);
+    connect(m_client, &LampClient::frameLogged, this, &Simulator::frameLogged);
+    connect(m_client, &LampClient::commandTimeout, this, [this](qint64, int lampId) {
+        m_lastCommand.remove(lampId);
+        emit commandRejected(lampId, QStringLiteral("TIMEOUT"));
+    });
+
     m_timer = new QTimer(this);
     m_timer->setInterval(1000);
     connect(m_timer, &QTimer::timeout, this, &Simulator::onTick);
@@ -58,12 +73,29 @@ Simulator::Simulator(QObject *parent)
 void Simulator::start()
 {
     loadTodayEnergy();
+
+    quint16 port = 17603;
+    const int envPort = qEnvironmentVariableIntValue("SMARTLIGHT_NODE_PORT");
+    if (envPort > 0) {
+        port = quint16(envPort);
+    }
+    if (m_node->start(port)) {
+        port = m_node->port();
+    }
+    m_client->connectToNode(QStringLiteral("127.0.0.1"), port);
     m_timer->start();
 }
 
 void Simulator::stop()
 {
     m_timer->stop();
+    m_client->disconnectFromNode();
+    m_node->stop();
+}
+
+bool Simulator::linkOnline() const
+{
+    return m_client && m_client->isConnected();
 }
 
 double Simulator::zoneLux(int zoneId) const
@@ -108,7 +140,7 @@ void Simulator::loadTodayEnergy()
     }
 }
 
-// 与 zones 表对齐：新增区域立刻纳入模拟，删除区域清理残留状态
+// 与 zones 表对齐：新增区域立刻纳入统计，删除区域清理残留状态
 void Simulator::syncZones()
 {
     QSqlQuery q(Database::instance().db());
@@ -150,7 +182,38 @@ void Simulator::syncZones()
     }
 }
 
-// 每秒心跳：环境 -> 策略控灯 -> 累计电量 -> 随机故障 -> 通知界面
+// 灯具台账（新增/删除/改区域）变化时，通过 sync 命令通知节点重新挂载
+void Simulator::syncDevices()
+{
+    QVector<proto::LampState> lamps;
+    QString signature;
+
+    QSqlQuery q(Database::instance().db());
+    q.exec("SELECT id, zone_id, dimmable FROM lamps ORDER BY id");
+    while (q.next()) {
+        proto::LampState lamp;
+        lamp.id = q.value(0).toInt();
+        lamp.zoneId = q.value(1).toInt();
+        lamp.dimmable = q.value(2).toInt() == 1;
+        lamp.online = true;
+        lamps.append(lamp);
+        signature += QStringLiteral("%1:%2:%3;")
+                         .arg(lamp.id)
+                         .arg(lamp.zoneId)
+                         .arg(lamp.dimmable ? 1 : 0);
+    }
+
+    if (signature == m_deviceSignature || !m_client->isConnected()) {
+        return;
+    }
+    if (m_client->sendSync(lamps) < 0) {
+        return;
+    }
+    m_deviceSignature = signature;
+    m_lampCount = lamps.size();
+}
+
+// 每秒心跳：对齐台账 -> 读取遥测算策略 -> 下发命令 -> 按上报状态累计电量
 void Simulator::onTick()
 {
     ++m_tickCount;
@@ -160,73 +223,179 @@ void Simulator::onTick()
         loadTodayEnergy();
     }
 
-    // 区域可能在“设备管理”里被增删，每帧与 zones 表对齐一次
     syncZones();
+    syncDevices();
 
-    updateEnvironment();
-    applyControl();
-    accumulateEnergy(1.0);
-    triggerRandomFault();
-
-    if (m_tickCount % 5 == 0) {
-        flushEnergy();
+    if (m_client->isConnected()) {
+        applyControl();
+        accumulateEnergy(1.0);
+        if (m_tickCount % 5 == 0) {
+            flushEnergy();
+        }
     }
 
     emit tick();
     emit dataChanged();
 }
 
-void Simulator::updateEnvironment()
+void Simulator::onTelemetry(int zoneId, double lux, bool occupied)
 {
-    const QTime now = QTime::currentTime();
-    const double hour = now.hour() + now.minute() / 60.0;
-
-    // 日光曲线：6 点后逐渐增强，18 点后衰减，夜间仅有微弱环境光
-    double daylight = 20.0;
-    if (hour >= 6.0 && hour <= 18.0) {
-        daylight = 60.0 + 640.0 * qSin(PI * (hour - 6.0) / 12.0);
-    }
-
-    // 天气系数每 60 秒缓慢变化一次，模拟阴晴变化
-    static double weather = 0.75;
-    static int weatherTick = 0;
-    if (++weatherTick % 60 == 0) {
-        weather = 0.35 + QRandomGenerator::global()->bounded(65) / 100.0;
-    }
-    if (m_demoMode) {
-        daylight = 210.0;
-        weather = 0.85;
-    }
-
-    const bool officeHour = (now.hour() >= 8 && now.hour() < 18);
-    for (auto it = m_zones.begin(); it != m_zones.end(); ++it) {
-        const int zoneId = it.key();
-        const double noise = QRandomGenerator::global()->bounded(41) - 20.0;
-        const bool corridor = (zoneId == 2 || zoneId == 6 || zoneId == 9);
-        it->lux = qMax(5.0, daylight * weather + noise + (corridor ? 20.0 : 0.0));
-
-        // 人员活动：办公时段办公区更易有人，走廊随机通过
-        int enterPercent = officeHour ? 18 : 5;
-        if (corridor) {
-            enterPercent = 30;
-        }
-        if (m_demoMode) {
-            enterPercent = 90;
-        }
-        if (QRandomGenerator::global()->bounded(100) < enterPercent) {
-            it->occupied = !it->occupied;
-        }
-        if (m_demoMode && zoneId != 2 && zoneId != 6 && zoneId != 9) {
-            it->occupied = true;
-        }
+    ZoneState &state = m_zones[zoneId];
+    state.lux = lux;
+    state.occupied = occupied;
+    m_lastTelemetry = QDateTime::currentDateTime();
+    if (occupied) {
+        m_lastOccupied[zoneId] = m_lastTelemetry;
     }
 }
 
-// 读启用的策略逐盏计算目标亮度；manual 模式的灯不受策略覆盖
+// 节点上报的全量状态是唯一可信来源：只有变化时才写库，避免每秒整表更新
+void Simulator::onStates(const QVector<proto::LampState> &lamps)
+{
+    QSqlQuery update(Database::instance().db());
+    update.prepare("UPDATE lamps SET is_on=?, brightness=?, online=? WHERE id=?");
+
+    QSet<int> alive;
+    for (const proto::LampState &lamp : lamps) {
+        alive.insert(lamp.id);
+        const bool known = m_reported.contains(lamp.id);
+        const proto::LampState old = m_reported.value(lamp.id);
+        m_reported.insert(lamp.id, lamp);
+
+        if (known && old.on == lamp.on && old.brightness == lamp.brightness
+            && old.online == lamp.online) {
+            continue;
+        }
+        if (m_lastCommand.contains(lamp.id) && lamp.brightness == m_lastCommand.value(lamp.id)) {
+            m_lastCommand.remove(lamp.id);
+        }
+        update.bindValue(0, lamp.on ? 1 : 0);
+        update.bindValue(1, lamp.brightness);
+        update.bindValue(2, lamp.online ? 1 : 0);
+        update.bindValue(3, lamp.id);
+        update.exec();
+    }
+
+    for (auto it = m_reported.begin(); it != m_reported.end();) {
+        if (alive.contains(it.key())) {
+            ++it;
+        } else {
+            it = m_reported.erase(it);
+        }
+    }
+
+    int online = 0;
+    int on = 0;
+    double power = 0.0;
+    QSqlQuery rated(Database::instance().db());
+    rated.exec("SELECT id, rated_power FROM lamps");
+    QHash<int, double> powerMap;
+    while (rated.next()) {
+        powerMap.insert(rated.value(0).toInt(), rated.value(1).toDouble());
+    }
+    for (const proto::LampState &lamp : m_reported) {
+        if (!lamp.online) {
+            continue;
+        }
+        ++online;
+        if (lamp.brightness > 0) {
+            ++on;
+            power += powerMap.value(lamp.id) * lamp.brightness / 100.0;
+        }
+    }
+    m_onlineCount = online;
+    m_onCount = on;
+    m_currentPowerW = power;
+}
+
+void Simulator::onLinkChanged(bool connected, const QString &detail)
+{
+    if (connected) {
+        // 重连后清空缓存，让台账与状态重新同步一次
+        m_deviceSignature.clear();
+        m_reported.clear();
+        m_lastCommand.clear();
+    } else {
+        // 链路中断时设备不再可信，统一标记离线，恢复连接后由状态帧回填
+        m_reported.clear();
+        m_lastCommand.clear();
+        QSqlQuery q(Database::instance().db());
+        q.exec("UPDATE lamps SET online=0");
+        m_onlineCount = 0;
+        m_onCount = 0;
+        m_currentPowerW = 0.0;
+    }
+    emit linkStateChanged(connected, detail);
+    emit dataChanged();
+}
+
+void Simulator::onCommandAcked(qint64, int lampId, bool ok, int brightness,
+                               const QString &code)
+{
+    if (ok) {
+        ++m_ackOkCount;
+        m_lastCommand[lampId] = brightness;
+    } else {
+        ++m_ackErrCount;
+        m_lastCommand.remove(lampId);
+        emit commandRejected(lampId, code);
+    }
+}
+
+// 节点主动上报的故障/恢复事件 -> 落库 + 告警
+void Simulator::onEvent(const QString &level, int lampId, const QString &code,
+                        const QString &message)
+{
+    QSqlQuery info(Database::instance().db());
+    info.prepare("SELECT l.name, z.name, z.id FROM lamps l JOIN zones z ON z.id=l.zone_id"
+                 " WHERE l.id=?");
+    info.addBindValue(lampId);
+    info.exec();
+    QString lampName = QStringLiteral("#%1").arg(lampId);
+    QString zoneName = QStringLiteral("未知区域");
+    int zoneId = 0;
+    if (info.next()) {
+        lampName = info.value(0).toString();
+        zoneName = info.value(1).toString();
+        zoneId = info.value(2).toInt();
+    }
+
+    if (level == QStringLiteral("fault")) {
+        QSqlQuery update(Database::instance().db());
+        update.prepare("UPDATE lamps SET online=0, is_on=0, brightness=0 WHERE id=?");
+        update.addBindValue(lampId);
+        update.exec();
+
+        const QString text = QStringLiteral("%1 %2 通讯中断，请检查驱动电源").arg(zoneName, lampName);
+        QSqlQuery alarm(Database::instance().db());
+        alarm.prepare("INSERT INTO alarms(zone_id, level, message, created_at, acknowledged)"
+                      " VALUES(?,?,?,?,0)");
+        alarm.addBindValue(zoneId);
+        alarm.addBindValue(QStringLiteral("故障"));
+        alarm.addBindValue(text);
+        alarm.addBindValue(Database::nowText());
+        alarm.exec();
+
+        Database::writeLog(QStringLiteral("system"), QStringLiteral("设备告警"), text);
+        emit alarmRaised(text);
+    } else {
+        QSqlQuery update(Database::instance().db());
+        update.prepare("UPDATE lamps SET online=1, mode='auto' WHERE id=?");
+        update.addBindValue(lampId);
+        update.exec();
+
+        const QString text = QStringLiteral("%1 %2 已恢复在线（%3）").arg(zoneName, lampName, code);
+        Database::writeLog(QStringLiteral("system"), QStringLiteral("设备恢复"), text);
+        emit alarmRaised(text);
+    }
+    emit dataChanged();
+}
+
+// 读启用的策略逐盏计算目标亮度；manual 模式的灯不受策略覆盖。
+// 目标亮度与节点上报值不一致时才下发命令，命令结果由 ack 与状态帧确认。
 void Simulator::applyControl()
 {
     QSqlQuery pol(Database::instance().db());
-    // zone_id 一起取出来：策略需要按灯具所属区域匹配
     pol.exec("SELECT zone_id, type, threshold, start_time, end_time, brightness, delay_sec"
              " FROM policies WHERE enabled=1 ORDER BY id");
 
@@ -271,52 +440,40 @@ void Simulator::applyControl()
         }
         return rule;
     };
+
     QHash<int, ZoneRule> zoneRules;
 
     QSqlQuery lamps(Database::instance().db());
-    lamps.exec("SELECT id, zone_id, rated_power, dimmable, online, is_on,"
-               " brightness, mode FROM lamps");
+    lamps.exec("SELECT id, zone_id, dimmable, mode FROM lamps");
 
-    // 先把灯具读进内存再统一更新，避免边查 lamps 边 UPDATE 同一张表
     struct LampRow {
-        int id; int zoneId; double power; bool dimmable; bool online;
-        int isOn; int brightness; QString mode;
+        int id; int zoneId; bool dimmable; QString mode;
     };
     QVector<LampRow> rows;
     while (lamps.next()) {
         LampRow r;
         r.id = lamps.value(0).toInt();
         r.zoneId = lamps.value(1).toInt();
-        r.power = lamps.value(2).toDouble();
-        r.dimmable = lamps.value(3).toInt() == 1;
-        r.online = lamps.value(4).toInt() == 1;
-        r.isOn = lamps.value(5).toInt();
-        r.brightness = lamps.value(6).toInt();
-        r.mode = lamps.value(7).toString();
+        r.dimmable = lamps.value(2).toInt() == 1;
+        r.mode = lamps.value(3).toString();
         rows.append(r);
     }
 
-    QSqlQuery update(Database::instance().db());
-    update.prepare("UPDATE lamps SET is_on=?, brightness=? WHERE id=?");
-
-    m_currentPowerW = 0.0;
-    m_onlineCount = 0;
-    m_onCount = 0;
-    m_lampCount = rows.size();
-
     for (const LampRow &r : rows) {
-        if (!r.online) {
-            if (r.isOn) {
-                update.bindValue(0, 0);
-                update.bindValue(1, 0);
-                update.bindValue(2, r.id);
-                update.exec();
-            }
+        if (!m_reported.contains(r.id)) {
+            continue;   // 节点还没上报这盏灯，等状态帧到达后再控制
+        }
+        const proto::LampState rep = m_reported.value(r.id);
+        if (!rep.online) {
             continue;
         }
-        ++m_onlineCount;
 
-        int brightness = r.brightness;
+        // 上报值已经等于上一条命令，说明命令执行完毕，可以接受新的目标
+        if (m_lastCommand.contains(r.id) && rep.brightness == m_lastCommand.value(r.id)) {
+            m_lastCommand.remove(r.id);
+        }
+
+        int target = rep.brightness;
         if (r.mode == "auto") {
             // 每个区域只计算一次最终生效的策略参数
             if (!zoneRules.contains(r.zoneId)) {
@@ -324,7 +481,7 @@ void Simulator::applyControl()
             }
             const ZoneRule rule = zoneRules.value(r.zoneId);
             const ZoneState zs = m_zones.value(r.zoneId);
-            int target = 0;
+            target = 0;
 
             if (rule.scheduleActive) {
                 target = rule.scheduleBrightness;
@@ -350,19 +507,18 @@ void Simulator::applyControl()
             }
             target = qBound(0, target, 100);
             m_lastBrightness[r.id] = target;
-
-            if (target != r.brightness) {
-                update.bindValue(0, target > 0 ? 1 : 0);
-                update.bindValue(1, target);
-                update.bindValue(2, r.id);
-                update.exec();
-                brightness = target;
-            }
         }
 
-        if (brightness > 0) {
-            ++m_onCount;
-            m_currentPowerW += r.power * brightness / 100.0;
+        if (target == rep.brightness || m_lastCommand.value(r.id, -1) == target) {
+            continue;   // 与当前状态一致或命令已在途，不重复下发
+        }
+        if (m_lastCommand.contains(r.id) && m_lastCommand.value(r.id) != target) {
+            // 已有在途命令时，等它确认后再下发新目标，避免命令风暴
+            continue;
+        }
+        if (m_client->sendCommand(r.id, QStringLiteral("set"), target,
+                                  QStringLiteral("auto")) >= 0) {
+            m_lastCommand[r.id] = target;
         }
     }
 }
@@ -373,16 +529,19 @@ void Simulator::accumulateEnergy(double seconds)
     const double hours = seconds / 3600.0;
 
     QSqlQuery q(Database::instance().db());
-    q.exec("SELECT id, zone_id, rated_power, brightness, online FROM lamps");
+    q.exec("SELECT id, zone_id, rated_power FROM lamps");
     while (q.next()) {
+        const int lampId = q.value(0).toInt();
         const int zoneId = q.value(1).toInt();
         const double power = q.value(2).toDouble();
-        const int brightness = q.value(3).toInt();
-        const bool online = q.value(4).toInt() == 1;
-        if (!online) {
+        if (!m_reported.contains(lampId)) {
             continue;
         }
-        const double actual = power * brightness / 100.0 / 1000.0 * hours;
+        const proto::LampState lamp = m_reported.value(lampId);
+        if (!lamp.online) {
+            continue;
+        }
+        const double actual = power * lamp.brightness / 100.0 / 1000.0 * hours;
         const bool occupied = m_zones.value(zoneId).occupied;
         const double baseline = power * (occupied ? 1.0 : 0.25) / 1000.0 * hours;
 
@@ -418,67 +577,24 @@ void Simulator::flushEnergy()
     }
 }
 
-// 低概率触发灯具故障（约 1/2000 每秒，平均半小时左右一次）；演示截图模式下关闭
-void Simulator::triggerRandomFault()
-{
-    if (m_demoMode) {
-        return; // 演示模式不随机制造故障，避免截图时状态跳变
-    }
-    if (QRandomGenerator::global()->bounded(2000) >= 1) {
-        return;
-    }
-    QSqlQuery q(Database::instance().db());
-    q.exec("SELECT id FROM lamps WHERE online=1 ORDER BY RANDOM() LIMIT 1");
-    if (q.next()) {
-        simulateFault(q.value(0).toInt());
-    }
-}
-
-void Simulator::simulateFault(int lampId)
-{
-    QSqlQuery info(Database::instance().db());
-    info.prepare("SELECT l.name, z.name, z.id FROM lamps l JOIN zones z ON z.id=l.zone_id"
-                 " WHERE l.id=?");
-    info.addBindValue(lampId);
-    info.exec();
-    if (!info.next()) {
-        return;
-    }
-    const QString lampName = info.value(0).toString();
-    const QString zoneName = info.value(1).toString();
-    const int zoneId = info.value(2).toInt();
-
-    QSqlQuery update(Database::instance().db());
-    update.prepare("UPDATE lamps SET online=0, is_on=0, brightness=0 WHERE id=?");
-    update.addBindValue(lampId);
-    update.exec();
-
-    const QString message = QStringLiteral("%1 %2 通讯中断，请检查驱动电源")
-                                .arg(zoneName, lampName);
-    QSqlQuery alarm(Database::instance().db());
-    alarm.prepare("INSERT INTO alarms(zone_id, level, message, created_at, acknowledged)"
-                  " VALUES(?,?,?,?,0)");
-    alarm.addBindValue(zoneId);
-    alarm.addBindValue(QStringLiteral("故障"));
-    alarm.addBindValue(message);
-    alarm.addBindValue(Database::nowText());
-    alarm.exec();
-
-    Database::writeLog(QStringLiteral("system"), QStringLiteral("设备告警"), message);
-    emit alarmRaised(message);
-}
-
 void Simulator::setLampManual(int lampId, bool on, int brightness)
 {
     if (!on) {
         brightness = 0;
     }
+    brightness = qBound(0, brightness, 100);
+
     QSqlQuery q(Database::instance().db());
-    q.prepare("UPDATE lamps SET mode='manual', is_on=?, brightness=? WHERE id=?");
-    q.addBindValue(brightness > 0 ? 1 : 0);
-    q.addBindValue(brightness);
+    q.prepare("UPDATE lamps SET mode='manual' WHERE id=?");
     q.addBindValue(lampId);
     q.exec();
+
+    m_lastCommand[lampId] = brightness;
+    if (m_client->sendCommand(lampId, QStringLiteral("set"), brightness,
+                              QStringLiteral("manual")) < 0) {
+        m_lastCommand.remove(lampId);
+        emit commandRejected(lampId, QStringLiteral("LINK_DOWN"));
+    }
     emit dataChanged();
 }
 
@@ -488,39 +604,49 @@ void Simulator::setLampAuto(int lampId)
     q.prepare("UPDATE lamps SET mode='auto' WHERE id=?");
     q.addBindValue(lampId);
     q.exec();
+    m_lastCommand.remove(lampId);
     emit dataChanged();
 }
 
 void Simulator::setZoneManual(int zoneId, bool on)
 {
-    QSqlQuery q(Database::instance().db());
-    q.prepare("UPDATE lamps SET mode='manual', is_on=?, brightness=?"
-              " WHERE zone_id=? AND online=1");
-    q.addBindValue(on ? 1 : 0);
-    q.addBindValue(on ? 100 : 0);
-    q.addBindValue(zoneId);
-    q.exec();
-    emit dataChanged();
+    applyZoneCommand(zoneId, on, on ? 100 : 0);
 }
 
 void Simulator::setZoneBrightness(int zoneId, int brightness)
 {
     brightness = qBound(0, brightness, 100);
+    applyZoneCommand(zoneId, brightness > 0, brightness);
+}
 
+void Simulator::applyZoneCommand(int zoneId, bool on, int brightness)
+{
     QSqlQuery lamps(Database::instance().db());
-    lamps.prepare("SELECT id, dimmable FROM lamps WHERE zone_id=? AND online=1");
+    lamps.prepare("SELECT id, dimmable FROM lamps WHERE zone_id=?");
     lamps.addBindValue(zoneId);
     lamps.exec();
 
-    QSqlQuery update(Database::instance().db());
-    update.prepare("UPDATE lamps SET mode='manual', is_on=?, brightness=? WHERE id=?");
+    QVector<QPair<int, int> > targets;
     while (lamps.next()) {
         const bool dimmable = lamps.value(1).toInt() == 1;
-        const int value = dimmable ? brightness : (brightness > 0 ? 100 : 0);
-        update.bindValue(0, value > 0 ? 1 : 0);
-        update.bindValue(1, value);
-        update.bindValue(2, lamps.value(0).toInt());
+        int value = on ? brightness : 0;
+        if (!dimmable) {
+            value = value > 0 ? 100 : 0;
+        }
+        targets.append(qMakePair(lamps.value(0).toInt(), value));
+    }
+
+    QSqlQuery update(Database::instance().db());
+    update.prepare("UPDATE lamps SET mode='manual' WHERE id=?");
+    for (int i = 0; i < targets.size(); ++i) {
+        update.bindValue(0, targets[i].first);
         update.exec();
+        m_lastCommand[targets[i].first] = targets[i].second;
+        if (m_client->sendCommand(targets[i].first, QStringLiteral("set"),
+                                  targets[i].second, QStringLiteral("manual")) < 0) {
+            m_lastCommand.remove(targets[i].first);
+            emit commandRejected(targets[i].first, QStringLiteral("LINK_DOWN"));
+        }
     }
     emit dataChanged();
 }
@@ -531,5 +657,23 @@ void Simulator::setZoneAuto(int zoneId)
     q.prepare("UPDATE lamps SET mode='auto' WHERE zone_id=?");
     q.addBindValue(zoneId);
     q.exec();
+    m_lastCommand.clear();
     emit dataChanged();
+}
+
+// 故障注入：命令下发 -> 节点离线 -> 节点回 ack 并主动上报故障事件
+void Simulator::simulateFault(int lampId)
+{
+    if (m_client->sendCommand(lampId, QStringLiteral("inject_fault"), 0,
+                              QStringLiteral("manual")) < 0) {
+        emit commandRejected(lampId, QStringLiteral("LINK_DOWN"));
+    }
+}
+
+void Simulator::repairLamp(int lampId)
+{
+    if (m_client->sendCommand(lampId, QStringLiteral("repair"), 0,
+                              QStringLiteral("manual")) < 0) {
+        emit commandRejected(lampId, QStringLiteral("LINK_DOWN"));
+    }
 }
