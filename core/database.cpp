@@ -30,6 +30,7 @@ QString Database::nowText()
     return QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
 }
 
+// 打开 SQLite、开启外键约束，并自动建表与灌入演示数据
 bool Database::open(const QString &filePath)
 {
     QFileInfo info(filePath);

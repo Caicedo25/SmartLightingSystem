@@ -171,6 +171,7 @@ void AlarmPage::refresh()
     m_table->verticalScrollBar()->setValue(keepScroll);
 }
 
+// 确认选中告警并写操作日志；告警 id 藏在表格行的 Qt::UserRole 中
 void AlarmPage::acknowledgeSelected()
 {
     const int row = m_table->currentRow();

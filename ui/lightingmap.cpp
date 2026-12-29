@@ -55,6 +55,7 @@ int LightingMapWidget::roomIndexAt(const QPoint &pos) const
     return -1;
 }
 
+// 点中房间即更新选中并发 roomClicked(zoneId) 给首页控制区
 void LightingMapWidget::mousePressEvent(QMouseEvent *event)
 {
     const int index = roomIndexAt(event->pos());

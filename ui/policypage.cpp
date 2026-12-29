@@ -336,6 +336,7 @@ void PolicyPage::deletePolicy()
     refresh();
 }
 
+// 启停策略只改 enabled 标志，下一心跳周期由引擎读取生效
 void PolicyPage::togglePolicy()
 {
     if (m_editId <= 0) {

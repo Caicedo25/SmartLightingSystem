@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QVBoxLayout>
 
+// 登录弹窗：exec() 模态阻塞，校验成功后 accept() 才放行主窗口
 LoginDialog::LoginDialog(QWidget *parent)
     : QDialog(parent)
 {
@@ -122,11 +123,13 @@ LoginDialog::LoginDialog(QWidget *parent)
 
     root->addWidget(formHost, 1);
 
+    // 点击按钮或在账号、密码框回车都能触发登录校验
     connect(loginButton, &QPushButton::clicked, this, &LoginDialog::tryLogin);
     connect(m_passEdit, &QLineEdit::returnPressed, this, &LoginDialog::tryLogin);
     connect(m_userEdit, &QLineEdit::returnPressed, this, &LoginDialog::tryLogin);
 }
 
+// 查 users 表校验禁用状态与加盐 SHA-256 摘要，失败只提示不关闭窗口
 void LoginDialog::tryLogin()
 {
     const QString user = m_userEdit->text().trimmed();

@@ -28,6 +28,7 @@ BarChartWidget::BarChartWidget(QWidget *parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
+// 仅缓存数据并申请重绘，实际绘制在 paintEvent 中完成
 void BarChartWidget::setData(const QStringList &labels, const QVector<double> &values,
                              const QString &unit)
 {
@@ -117,6 +118,7 @@ LineChartWidget::LineChartWidget(QWidget *parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
+// 同上：更新数据后触发重绘
 void LineChartWidget::setData(const QStringList &labels, const QVector<double> &values,
                               const QString &unit)
 {
