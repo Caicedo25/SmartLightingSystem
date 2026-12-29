@@ -4,6 +4,8 @@
 #include <QWidget>
 
 class Simulator;
+class LampTableModel;
+class QTableView;
 class QTableWidget;
 
 // 区域与灯具管理：增删改查、模拟故障、手动开关
@@ -35,7 +37,8 @@ private:
     Simulator *m_sim = nullptr;
     QString m_user;
     QTableWidget *m_zoneTable = nullptr;
-    QTableWidget *m_lampTable = nullptr;
+    QTableView *m_lampView = nullptr;
+    LampTableModel *m_lampModel = nullptr;
     int m_filterZone = 0; // 0 表示全部区域
 };
 

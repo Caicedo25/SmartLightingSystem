@@ -2,6 +2,7 @@
 
 #include "../core/database.h"
 #include "../core/simulator.h"
+#include "lamptablemodel.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -18,6 +19,7 @@
 #include <QScrollBar>
 #include <QSqlQuery>
 #include <QSpinBox>
+#include <QTableView>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QVariant>
@@ -199,18 +201,25 @@ DevicesPage::DevicesPage(Simulator *simulator, QWidget *parent)
     lampTitle->setStyleSheet("font-weight: bold; color: #22313f;");
     lampLayout->addWidget(lampTitle);
 
-    m_lampTable = createTable({QStringLiteral("名称"), QStringLiteral("区域"),
-                               QStringLiteral("功率"), QStringLiteral("调光"),
-                               QStringLiteral("在线"), QStringLiteral("状态"),
-                               QStringLiteral("亮度"), QStringLiteral("模式")});
-    m_lampTable->setColumnWidth(0, 110);
-    m_lampTable->setColumnWidth(1, 100);
-    m_lampTable->setColumnWidth(2, 66);
-    m_lampTable->setColumnWidth(3, 58);
-    m_lampTable->setColumnWidth(4, 58);
-    m_lampTable->setColumnWidth(5, 60);
-    m_lampTable->setColumnWidth(6, 62);
-    lampLayout->addWidget(m_lampTable, 1);
+    // 灯具台账使用 Model/View：数据模型只刷新变化的行，选中与滚动不受心跳影响
+    m_lampModel = new LampTableModel(this);
+    m_lampView = new QTableView(this);
+    m_lampView->setModel(m_lampModel);
+    m_lampView->verticalHeader()->setVisible(false);
+    m_lampView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_lampView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_lampView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_lampView->setAlternatingRowColors(true);
+    m_lampView->horizontalHeader()->setStretchLastSection(true);
+    m_lampView->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_lampView->setColumnWidth(LampTableModel::ColName, 110);
+    m_lampView->setColumnWidth(LampTableModel::ColZone, 100);
+    m_lampView->setColumnWidth(LampTableModel::ColPower, 66);
+    m_lampView->setColumnWidth(LampTableModel::ColDimmable, 58);
+    m_lampView->setColumnWidth(LampTableModel::ColOnline, 58);
+    m_lampView->setColumnWidth(LampTableModel::ColState, 60);
+    m_lampView->setColumnWidth(LampTableModel::ColBrightness, 62);
+    lampLayout->addWidget(m_lampView, 1);
 
     QHBoxLayout *lampButtons = new QHBoxLayout;
     QPushButton *addLampButton = new QPushButton(QStringLiteral("新增灯具"), this);
@@ -247,6 +256,7 @@ DevicesPage::DevicesPage(Simulator *simulator, QWidget *parent)
     connect(repairButton, &QPushButton::clicked, this, &DevicesPage::repairLamp);
     connect(m_zoneTable, &QTableWidget::itemSelectionChanged,
             this, &DevicesPage::onZoneSelected);
+    // 引擎每秒广播数据变化，刷新灯具表时会先记住选中行与滚动位置
     connect(m_sim, &Simulator::dataChanged, this, [this]() { refreshLamps(); });
 
     refresh();
@@ -291,65 +301,20 @@ void DevicesPage::refresh()
 
 void DevicesPage::refreshLamps()
 {
-    // 记住选中灯具与滚动位置，重建后还原，避免每秒刷新把用户的选择冲掉
+    // 记住选中灯具与滚动位置，模型只刷新变化的行，不会冲掉用户的选择
     const int keepLamp = selectedLampId();
-    const int keepScroll = m_lampTable->verticalScrollBar()->value();
+    const int keepScroll = m_lampView->verticalScrollBar()->value();
 
-    QString sql = "SELECT l.id, l.name, z.name, l.rated_power, l.dimmable,"
-                  " l.online, l.is_on, l.brightness, l.mode FROM lamps l"
-                  " JOIN zones z ON z.id=l.zone_id";
-    // 0 表示全部区域，否则只查选中区域的灯具
-    if (m_filterZone > 0) {
-        sql += QStringLiteral(" WHERE l.zone_id=%1").arg(m_filterZone);
-    }
-    sql += " ORDER BY z.floor, z.id, l.id";
-
-    QSqlQuery lamps(Database::instance().db());
-    lamps.exec(sql);
-    m_lampTable->setRowCount(0);
-    while (lamps.next()) {
-        const int row = m_lampTable->rowCount();
-        m_lampTable->insertRow(row);
-        QTableWidgetItem *name = new QTableWidgetItem(lamps.value(1).toString());
-        name->setData(Qt::UserRole, lamps.value(0).toInt());
-        m_lampTable->setItem(row, 0, name);
-        m_lampTable->setItem(row, 1, new QTableWidgetItem(lamps.value(2).toString()));
-        m_lampTable->setItem(row, 2, new QTableWidgetItem(
-                                 QStringLiteral("%1 W").arg(lamps.value(3).toDouble())));
-        m_lampTable->setItem(row, 3, new QTableWidgetItem(
-                                 lamps.value(4).toInt() ? QStringLiteral("支持")
-                                                        : QStringLiteral("否")));
-
-        const bool online = lamps.value(5).toInt() == 1;
-        QTableWidgetItem *onlineItem = new QTableWidgetItem(
-            online ? QStringLiteral("在线") : QStringLiteral("离线"));
-        onlineItem->setForeground(QColor(online ? "#1f8a70" : "#e76f51"));
-        m_lampTable->setItem(row, 4, onlineItem);
-
-        const bool on = lamps.value(6).toInt() == 1;
-        QTableWidgetItem *stateItem = new QTableWidgetItem(
-            on ? QStringLiteral("开启") : QStringLiteral("关闭"));
-        stateItem->setForeground(QColor(on ? "#e9a23b" : "#8b98a5"));
-        m_lampTable->setItem(row, 5, stateItem);
-
-        m_lampTable->setItem(row, 6, new QTableWidgetItem(
-                                 QStringLiteral("%1%").arg(lamps.value(7).toInt())));
-        m_lampTable->setItem(row, 7, new QTableWidgetItem(
-                                 lamps.value(8).toString() == "manual"
-                                     ? QStringLiteral("手动") : QStringLiteral("自动")));
-    }
+    m_lampModel->setZoneFilter(m_filterZone);
+    m_lampModel->reload();
 
     if (keepLamp > 0) {
-        for (int row = 0; row < m_lampTable->rowCount(); ++row) {
-            if (m_lampTable->item(row, 0)->data(Qt::UserRole).toInt() == keepLamp) {
-                m_lampTable->blockSignals(true);
-                m_lampTable->selectRow(row);
-                m_lampTable->blockSignals(false);
-                break;
-            }
+        const int row = m_lampModel->rowOfLamp(keepLamp);
+        if (row >= 0) {
+            m_lampView->selectRow(row);
         }
     }
-    m_lampTable->verticalScrollBar()->setValue(keepScroll);
+    m_lampView->verticalScrollBar()->setValue(keepScroll);
 }
 
 int DevicesPage::selectedZoneId() const
@@ -361,9 +326,7 @@ int DevicesPage::selectedZoneId() const
 
 int DevicesPage::selectedLampId() const
 {
-    const int row = m_lampTable->currentRow();
-    if (row < 0) return 0;
-    return m_lampTable->item(row, 0)->data(Qt::UserRole).toInt();
+    return m_lampModel->lampIdAt(m_lampView->currentIndex().row());
 }
 
 void DevicesPage::onZoneSelected()
@@ -457,6 +420,7 @@ void DevicesPage::addLamp()
     q.exec();
     Database::writeLog(m_user, QStringLiteral("设备管理"),
                        QStringLiteral("新增灯具：%1").arg(dialog.name()));
+    m_sim->syncDevices();   // 台账变化立即通知节点挂载新灯
     refreshLamps();
 }
 
@@ -490,6 +454,7 @@ void DevicesPage::editLamp()
     q.exec();
     Database::writeLog(m_user, QStringLiteral("设备管理"),
                        QStringLiteral("编辑灯具：%1").arg(dialog.name()));
+    m_sim->syncDevices();
     refreshLamps();
 }
 
@@ -510,6 +475,7 @@ void DevicesPage::removeLamp()
     q.exec();
     Database::writeLog(m_user, QStringLiteral("设备管理"),
                        QStringLiteral("删除灯具 ID=%1").arg(lampId));
+    m_sim->syncDevices();
     refreshLamps();
 }
 
@@ -533,12 +499,10 @@ void DevicesPage::repairLamp()
         QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择灯具"));
         return;
     }
-    QSqlQuery q(Database::instance().db());
-    q.prepare("UPDATE lamps SET online=1, mode='auto' WHERE id=?");
-    q.addBindValue(lampId);
-    q.exec();
+    // 恢复在线同样走节点命令，节点确认后回传状态，界面不做本地假状态
+    m_sim->repairLamp(lampId);
     Database::writeLog(m_user, QStringLiteral("设备管理"),
-                       QStringLiteral("恢复灯具在线 ID=%1").arg(lampId));
+                       QStringLiteral("下发恢复在线命令 ID=%1").arg(lampId));
     refreshLamps();
 }
 
