@@ -310,9 +310,10 @@ void LampNodeServer::updateEnvironment()
     if (hour >= 6.0 && hour <= 18.0) {
         daylight = 60.0 + 640.0 * qSin(kPi * (hour - 6.0) / 12.0);
     }
+    // 天气每 3 分钟才变一次，环境光不会逐秒乱跳
     static double weather = 0.75;
-    if (++m_tickCount % 60 == 0) {
-        weather = 0.35 + QRandomGenerator::global()->bounded(65) / 100.0;
+    if (++m_tickCount % 180 == 0) {
+        weather = 0.55 + QRandomGenerator::global()->bounded(45) / 100.0;
     }
     if (m_demoMode) {
         daylight = 210.0;
@@ -326,25 +327,56 @@ void LampNodeServer::updateEnvironment()
 
     const bool officeHour = (now.hour() >= 8 && now.hour() < 18);
     for (int zoneId : zones) {
-        const double noise = QRandomGenerator::global()->bounded(41) - 20.0;
         const bool corridor = (zoneId == 2 || zoneId == 6 || zoneId == 9);
-        m_zoneLux[zoneId] = qMax(5.0, daylight * weather + noise + (corridor ? 20.0 : 0.0));
-
-        bool occupied = m_zoneOccupied.value(zoneId, false);
-        int enterPercent = officeHour ? 18 : 5;
+        // 各区域采光不同：靠窗大厅最亮，内区办公/会议室偏暗，走廊基本靠灯
+        double daylightFactor = 0.85;
         if (corridor) {
-            enterPercent = 30;
+            daylightFactor = 0.30;
+        } else if (zoneId == 5) {
+            daylightFactor = 0.45;
+        } else if (zoneId == 3 || zoneId == 4) {
+            daylightFactor = 0.55;
+        } else if (zoneId == 7) {
+            daylightFactor = 0.50;
+        } else if (zoneId == 8) {
+            daylightFactor = 0.65;
         }
+
+        const double noise = QRandomGenerator::global()->bounded(21) - 10.0;
+        const double sample = qMax(5.0, daylight * weather * daylightFactor + noise
+                                            + (corridor ? 15.0 : 0.0));
+        // 一阶低通滤波：真实环境光连续变化，不会一秒跳几十 lux
+        const double previous = m_zoneLux.value(zoneId, sample);
+        m_zoneLux[zoneId] = previous * 0.75 + sample * 0.25;
+
+        // 人员用"驻留时长"描述：进来后停留数分钟才离开，而不是每秒掷骰子
+        bool occupied = m_zoneOccupied.value(zoneId, false);
+        int staySec = m_zoneStaySec.value(zoneId, 0);
+        int cooldown = m_zoneCooldown.value(zoneId, 0);
+
         if (m_demoMode) {
-            enterPercent = 90;
-        }
-        if (QRandomGenerator::global()->bounded(100) < enterPercent) {
-            occupied = !occupied;
-        }
-        if (m_demoMode && !corridor) {
+            occupied = !corridor || QRandomGenerator::global()->bounded(100) < 70;
+        } else if (occupied) {
+            if (--staySec <= 0) {
+                occupied = false;
+                staySec = 0;
+                cooldown = 30 + QRandomGenerator::global()->bounded(60);
+            }
+        } else if (cooldown > 0) {
+            --cooldown;
+        } else if (QRandomGenerator::global()->bounded(1000)
+                   < (corridor ? (officeHour ? 60 : 30) : (officeHour ? 20 : 6))) {
             occupied = true;
+            // 房间 4~10 分钟，走廊 1~2 分钟（路过为主）
+            staySec = corridor ? 60 + QRandomGenerator::global()->bounded(61)
+                               : 240 + QRandomGenerator::global()->bounded(361);
+        } else {
+            cooldown = 20 + QRandomGenerator::global()->bounded(40);
         }
+
         m_zoneOccupied[zoneId] = occupied;
+        m_zoneStaySec[zoneId] = staySec;
+        m_zoneCooldown[zoneId] = cooldown;
     }
 }
 

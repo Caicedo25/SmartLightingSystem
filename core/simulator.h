@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QVector>
 
 class QTimer;
@@ -94,6 +95,7 @@ private:
     QHash<int, int> m_lastCommand;             // 最近一次下发的亮度，避免重复下发
     QHash<int, QDateTime> m_lastOccupied;
     QHash<int, int> m_lastBrightness;
+    QSet<int> m_luxLatch;   // 正在补光的区域，用于光感回滞，避免临界值反复开关灯
     QHash<int, double> m_zoneEnergy;
     QHash<int, double> m_zoneBaseline;
 

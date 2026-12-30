@@ -11,6 +11,8 @@
 #include <QTimer>
 #include <QVariant>
 
+#include <algorithm>
+
 namespace {
 
 // 一条策略的运行时快照
@@ -459,6 +461,18 @@ void Simulator::applyControl()
         rows.append(r);
     }
 
+    struct PlannedLamp {
+        int id;
+        int zoneId;
+        bool dimmable;
+        bool autoMode;
+        bool occupied;
+        double lux;
+        int target;
+    };
+    QVector<PlannedLamp> plans;
+    plans.reserve(rows.size());
+
     for (const LampRow &r : rows) {
         if (!m_reported.contains(r.id)) {
             continue;   // 节点还没上报这盏灯，等状态帧到达后再控制
@@ -486,14 +500,26 @@ void Simulator::applyControl()
             if (rule.scheduleActive) {
                 target = rule.scheduleBrightness;
             }
-            if (zs.occupied && rule.luxThreshold > 0.0 && zs.lux < rule.luxThreshold) {
-                const double deficit = (rule.luxThreshold - zs.lux) / rule.luxThreshold;
-                target = qMax(target, int(35.0 + deficit * 65.0));
-                target = qMin(target, rule.luxCap);
+            if (zs.occupied && rule.luxThreshold > 0.0) {
+                // 光感加回滞：低于阈值开灯，高于阈值 15% 才熄灯，
+                // 否则光照在临界点附近轻微波动就会让灯反复开关
+                const bool keeping = m_luxLatch.contains(r.zoneId);
+                const double offThreshold = rule.luxThreshold * 1.15;
+                const bool needLight = zs.lux < (keeping ? offThreshold : rule.luxThreshold);
+                if (needLight) {
+                    m_luxLatch.insert(r.zoneId);
+                    const double deficit =
+                        (rule.luxThreshold - qMin(zs.lux, rule.luxThreshold)) / rule.luxThreshold;
+                    target = qMax(target, int(40.0 + deficit * 60.0));
+                    target = qMin(target, rule.luxCap);
+                } else {
+                    m_luxLatch.remove(r.zoneId);
+                }
             }
             if (zs.occupied) {
                 m_lastOccupied[r.zoneId] = QDateTime::currentDateTime();
             } else if (!rule.scheduleActive) {
+                m_luxLatch.remove(r.zoneId);   // 人走了就不再保持补光状态
                 const QDateTime last = m_lastOccupied.value(r.zoneId);
                 if (!last.isValid()
                     || last.secsTo(QDateTime::currentDateTime()) >= rule.delaySec) {
@@ -505,20 +531,71 @@ void Simulator::applyControl()
             if (!r.dimmable) {
                 target = (target > 0) ? 100 : 0;
             }
+            // 按 5% 量化：光照缓慢漂移时不会每两秒微调一次，灯看起来更稳定
+            target = (target / 5) * 5;
             target = qBound(0, target, 100);
             m_lastBrightness[r.id] = target;
         }
 
-        if (target == rep.brightness || m_lastCommand.value(r.id, -1) == target) {
+        PlannedLamp plan;
+        plan.id = r.id;
+        plan.zoneId = r.zoneId;
+        plan.dimmable = r.dimmable;
+        plan.autoMode = (r.mode == QStringLiteral("auto"));
+        plan.occupied = m_zones.value(r.zoneId).occupied;
+        plan.lux = m_zones.value(r.zoneId).lux;
+        plan.target = target;
+        plans.append(plan);
+    }
+
+    // 保底照明：任何时段至少保持 10 盏灯亮着，避免白天"整层全灭"的失真画面
+    const int minOnLamps = 10;
+    int onCount = 0;
+    for (const PlannedLamp &p : plans) {
+        if (p.target > 0) {
+            ++onCount;
+        }
+    }
+    if (onCount < minOnLamps) {
+        QVector<int> candidates;
+        for (int i = 0; i < plans.size(); ++i) {
+            if (plans.at(i).target == 0 && plans.at(i).autoMode) {
+                candidates.append(i);
+            }
+        }
+        // 先照有人的区域，同等情况先照最暗的区域
+        std::sort(candidates.begin(), candidates.end(), [&plans](int a, int b) {
+            const PlannedLamp &pa = plans.at(a);
+            const PlannedLamp &pb = plans.at(b);
+            if (pa.occupied != pb.occupied) {
+                return pa.occupied;
+            }
+            return pa.lux < pb.lux;
+        });
+        for (int index : candidates) {
+            if (onCount >= minOnLamps) {
+                break;
+            }
+            plans[index].target = plans[index].dimmable ? 60 : 100;
+            m_lastBrightness[plans.at(index).id] = plans.at(index).target;
+            ++onCount;
+        }
+    }
+
+    // 目标全部算完再统一下发，避免边算边发
+    for (const PlannedLamp &p : plans) {
+        const int target = p.target;
+        if (target == m_reported.value(p.id).brightness
+            || m_lastCommand.value(p.id, -1) == target) {
             continue;   // 与当前状态一致或命令已在途，不重复下发
         }
-        if (m_lastCommand.contains(r.id) && m_lastCommand.value(r.id) != target) {
+        if (m_lastCommand.contains(p.id) && m_lastCommand.value(p.id) != target) {
             // 已有在途命令时，等它确认后再下发新目标，避免命令风暴
             continue;
         }
-        if (m_client->sendCommand(r.id, QStringLiteral("set"), target,
+        if (m_client->sendCommand(p.id, QStringLiteral("set"), target,
                                   QStringLiteral("auto")) >= 0) {
-            m_lastCommand[r.id] = target;
+            m_lastCommand[p.id] = target;
         }
     }
 }

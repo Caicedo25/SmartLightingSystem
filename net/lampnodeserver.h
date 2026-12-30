@@ -60,6 +60,8 @@ private:
     QHash<int, proto::LampState> m_lamps;
     QHash<int, double> m_zoneLux;
     QHash<int, bool> m_zoneOccupied;
+    QHash<int, int> m_zoneStaySec;    // 本次驻留剩余秒数，模拟人停留一段时间
+    QHash<int, int> m_zoneCooldown;   // 无人后的冷却秒数，避免状态每秒抖动
     int m_tickCount = 0;
     bool m_demoMode = false;
 };
