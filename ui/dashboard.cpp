@@ -10,10 +10,12 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSlider>
 #include <QSqlQuery>
+#include <QStyle>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -122,6 +124,7 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     m_brightness = new QSlider(Qt::Horizontal, panel);
     m_brightness->setRange(0, 100);
     m_brightness->setCursor(Qt::PointingHandCursor);
+    m_brightness->installEventFilter(this);
     panelLayout->addWidget(m_brightness);
 
     QGridLayout *buttons = new QGridLayout;
@@ -181,13 +184,16 @@ DashboardPage::DashboardPage(Simulator *simulator, QWidget *parent)
     connect(m_zoneCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &DashboardPage::onZoneChanged);
     connect(m_map, &LightingMapWidget::roomClicked, this, &DashboardPage::onRoomClicked);
+    m_dragTimer = new QTimer(this);
+    m_dragTimer->setSingleShot(true);
+    m_dragTimer->setInterval(200);
+    connect(m_dragTimer, &QTimer::timeout, this, [this]() { pushBrightness(false); });
+
     connect(m_onButton, &QPushButton::clicked, this, &DashboardPage::applyOn);
     connect(m_offButton, &QPushButton::clicked, this, &DashboardPage::applyOff);
     connect(m_autoButton, &QPushButton::clicked, this, &DashboardPage::applyAuto);
-    connect(m_brightness, &QSlider::valueChanged, this, [this](int value) {
-        m_brightnessValue->setText(QStringLiteral("%1%").arg(value));
-    });
-    // 松手才下发调光，避免拖动过程中频繁写库
+    // 拖动过程中数字实时跟随，并按 200ms 合并下发，让灯的亮度跟着手指走
+    connect(m_brightness, &QSlider::valueChanged, this, &DashboardPage::onBrightnessChanged);
     connect(m_brightness, &QSlider::sliderReleased, this, &DashboardPage::applyBrightness);
     // 点击滑槽/按方向键不会触发 sliderReleased，这里补一条下发通道
     connect(m_brightness, &QAbstractSlider::actionTriggered, this, [this](int) {
@@ -312,7 +318,9 @@ void DashboardPage::refresh()
                                      ? QStringLiteral("拖动或点击滑块调整该区域亮度")
                                      : QStringLiteral("该区域为开关型灯具，只能全开或全关"));
         if (!m_brightness->isSliderDown()) {
+            m_syncingSlider = true;
             m_brightness->setValue(brightness);
+            m_syncingSlider = false;
             if (canDim) {
                 m_brightnessValue->setText(QStringLiteral("%1%").arg(brightness));
             } else {
@@ -391,14 +399,65 @@ void DashboardPage::applyAuto()
     refresh();
 }
 
-void DashboardPage::applyBrightness()
+void DashboardPage::onBrightnessChanged(int value)
+{
+    if (m_syncingSlider || !m_brightness->isEnabled()) {
+        return;   // 刷新回填或不可调光区域，不当作人工操作
+    }
+    m_brightnessValue->setText(QStringLiteral("%1%").arg(value));
+    if (m_brightness->isSliderDown() && !m_dragTimer->isActive()) {
+        m_dragTimer->start();   // 拖动中每 200ms 合并下发一次，灯跟着手指走
+    }
+}
+
+void DashboardPage::pushBrightness(bool writeLog)
 {
     const int zoneId = currentZoneId();
-    if (zoneId <= 0) return;
+    if (zoneId <= 0) {
+        return;
+    }
     const int value = m_brightness->value();
     m_sim->setZoneBrightness(zoneId, value);
-    Database::writeLog(m_user, QStringLiteral("手动控制"),
-                       QStringLiteral("调整区域 %1 亮度为 %2%")
-                           .arg(m_zoneCombo->currentText()).arg(value));
+    if (writeLog) {
+        Database::writeLog(m_user, QStringLiteral("手动控制"),
+                           QStringLiteral("调整区域 %1 亮度为 %2%")
+                               .arg(m_zoneCombo->currentText()).arg(value));
+    }
     refresh();
+}
+
+void DashboardPage::applyBrightness()
+{
+    m_dragTimer->stop();
+    pushBrightness(true);   // 松手后补一条操作日志
+}
+
+// 默认的 QSlider 点击滑槽只翻一页（本页 pageStep=10），这里改成"点哪到哪"
+bool DashboardPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_brightness && event->type() == QEvent::MouseButtonPress) {
+        QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() == Qt::LeftButton && m_brightness->isEnabled()) {
+            const int handleLength = m_brightness->style()->pixelMetric(
+                QStyle::PM_SliderLength, nullptr, m_brightness);
+            const int span = qMax(1, m_brightness->width() - handleLength);
+            // 手柄中心当前的横坐标，用来判断这次点击是落在手柄上还是滑槽上
+            const int handleCenter = QStyle::sliderPositionFromValue(
+                                         m_brightness->minimum(), m_brightness->maximum(),
+                                         m_brightness->value(), span,
+                                         m_brightness->invertedAppearance())
+                                     + handleLength / 2;
+
+            if (qAbs(mouse->pos().x() - handleCenter) > handleLength / 2) {
+                const int value = QStyle::sliderValueFromPosition(
+                    m_brightness->minimum(), m_brightness->maximum(),
+                    mouse->pos().x() - handleLength / 2, span,
+                    m_brightness->invertedAppearance());
+                m_brightness->setValue(value);
+                applyBrightness();
+                return true;   // 已处理，拦截 QSlider 默认的翻页动作
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }

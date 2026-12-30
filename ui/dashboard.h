@@ -11,6 +11,7 @@ class QLabel;
 class QSlider;
 class QTableWidget;
 class QPushButton;
+class QTimer;
 
 // 实时监控首页：统计卡片 + 平面图 + 区域控制 + 最新告警
 class DashboardPage : public QWidget
@@ -22,6 +23,10 @@ public:
     void setUser(const QString &user) { m_user = user; }
     void refresh();
 
+protected:
+    // 让亮度滑块"点哪到哪"，而不是每次只翻一页
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private slots:
     void onZoneChanged(int index);
     void onRoomClicked(int zoneId);
@@ -29,10 +34,12 @@ private slots:
     void applyOff();
     void applyAuto();
     void applyBrightness();
+    void onBrightnessChanged(int value);
 
 private:
     int currentZoneId() const;
     void reloadZoneCombo();
+    void pushBrightness(bool writeLog);
 
     Simulator *m_sim = nullptr;
     QString m_user;
@@ -56,6 +63,8 @@ private:
     QPushButton *m_offButton = nullptr;
     QPushButton *m_autoButton = nullptr;
     QTableWidget *m_alarmTable = nullptr;
+    QTimer *m_dragTimer = nullptr;      // 拖动过程中的合并下发定时器
+    bool m_syncingSlider = false;       // 刷新回填滑块时屏蔽用户输入回调
 };
 
 #endif // DASHBOARD_H
