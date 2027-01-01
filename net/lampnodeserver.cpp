@@ -1,5 +1,6 @@
 #include "lampnodeserver.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -16,7 +17,9 @@ static const double kPi = 3.14159265358979323846;
 LampNodeServer::LampNodeServer(QObject *parent)
     : QObject(parent)
 {
-    m_demoMode = qEnvironmentVariableIsSet("SMARTLIGHT_DEMO");
+    // --capture 截图模式下也要有稳定的人员分布，否则截图会出现整层无人
+    m_demoMode = qEnvironmentVariableIsSet("SMARTLIGHT_DEMO")
+                 || QCoreApplication::arguments().contains(QStringLiteral("--capture"));
     m_server = new QTcpServer(this);
     connect(m_server, &QTcpServer::newConnection, this, &LampNodeServer::onNewConnection);
 
